@@ -46,11 +46,17 @@ export function openModal(opts: {
       <div class="modal-body">${opts.bodyHtml}</div>
       ${opts.footerHtml ? `<div class="modal-foot">${opts.footerHtml}</div>` : ''}
     </div>`;
-  const close = () => backdrop.remove();
+  const close = () => {
+    backdrop.remove();
+    if (!document.querySelector('.modal-backdrop')) {
+      document.body.classList.remove('scroll-locked');
+    }
+  };
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) close();
   });
   backdrop.querySelector('[data-close]')?.addEventListener('click', close);
+  document.body.classList.add('scroll-locked');
   document.body.appendChild(backdrop);
   if (opts.onMount) opts.onMount(backdrop, close);
   return close;

@@ -4,6 +4,7 @@ import { escHtml } from '../services/receiptRenderer';
 import type { Customer, InvoiceItem, Medicine, MedicineBatch, PaymentMethod, SaleUnitMode } from '../types';
 import { daysUntilDate, formatAdDate } from '../utils/bsCalendar';
 import { generateId } from '../utils/crypto';
+import { attachNepaliInput } from '../utils/nepaliTransliterate';
 import { calculateSaleUnits, decomposeStockPieces, roundMoney } from '../utils/unitConversion';
 import { openCalculatorModal, openInvoicePreviewModal, openModal, showToast, type AppContext } from './helpers';
 
@@ -44,11 +45,11 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
       <!-- RIGHT: Active Bill Cart & Checkout -->
       <div class="pos-pane">
         <div class="pos-pane-head">
-          <div class="grid grid-2 grid-2-keep" style="gap:7px;">
-            <input id="pos-cname" type="text" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'customerName'))}" />
-            <input id="pos-cphone" type="tel" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'customerPhone'))}" />
-            <input id="pos-doc" type="text" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'doctorName'))}" />
-            <input id="pos-rx" type="text" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'prescriptionNo'))}" />
+          <div class="grid grid-2" style="gap:7px;">
+            <div><input id="pos-cname" type="text" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'customerName'))}" /></div>
+            <div><input id="pos-cphone" type="tel" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'customerPhone'))}" /></div>
+            <div><input id="pos-doc" type="text" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'doctorName'))}" /></div>
+            <div><input id="pos-rx" type="text" class="input" style="padding:6px 9px;" placeholder="${escHtml(t(lang, 'prescriptionNo'))}" /></div>
           </div>
           <div id="pos-cust-banner" style="margin-top:5px;font-size:11px;font-weight:800;color:#92400e;"></div>
         </div>
@@ -93,6 +94,9 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
   const damtEl = container.querySelector('#pos-damt') as HTMLInputElement;
   const payMethodEl = container.querySelector('#pos-paymethod') as HTMLSelectElement;
 
+  const cnameNeCtrl = attachNepaliInput(cnameEl, { defaultEnabled: lang === 'ne', lang });
+  const docNeCtrl = attachNepaliInput(docEl, { defaultEnabled: lang === 'ne', lang });
+
   const getTotals = () =>
     computeInvoiceTotals(cart, billDiscPct, billDiscAmt, settings.vatRegistered, settings.defaultVatRate);
 
@@ -132,7 +136,7 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
                 .join('')}
             </select>
           </div>
-          <div class="tabs-bar" style="display:grid;grid-template-columns:repeat(4,1fr);margin:0;">
+          <div class="tabs-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));margin:0;">
             ${med.hasBox ? `<button type="button" class="tab-btn" data-um="box">Box (${med.boxPrice})</button>` : ''}
             ${med.hasStrip ? `<button type="button" class="tab-btn" data-um="strip">Strip (${med.stripPrice})</button>` : ''}
             <button type="button" class="tab-btn" data-um="piece">${escHtml(med.baseUnitName)} (${med.piecePrice})</button>
@@ -406,6 +410,8 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
   };
 
   const handleSave = async (autoOpenPrint: boolean) => {
+    cnameNeCtrl.convertNow();
+    docNeCtrl.convertNow();
     if (cart.length === 0) {
       showToast(lang === 'ne' ? 'बिलमा औषधि थप्नुहोस्।' : 'Add at least one medicine first.', 'err');
       return;

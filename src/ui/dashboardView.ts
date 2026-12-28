@@ -141,7 +141,7 @@ export async function renderDashboardView(container: HTMLElement, ctx: AppContex
         </button>
       </div>
 
-      <div class="grid" style="grid-template-columns:2fr 1fr;">
+      <div class="grid grid-2-1">
         <div class="card">
           <div class="section-head">
             <h3 class="section-title">${escHtml(t(lang, 'recentBills'))}</h3>

@@ -2,6 +2,7 @@ import { appendAuditLog, db, enqueueSyncRecord, getRoleDefaultPermissions } from
 import { connectBluetoothPrinter, escHtml } from '../services/receiptRenderer';
 import type { AuditLog, BillPrintLanguage, ShopSettings, User, UserRole } from '../types';
 import { generateId, generateSalt, hashSecret } from '../utils/crypto';
+import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { openModal, showToast, type AppContext } from './helpers';
 import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
 
@@ -24,7 +25,13 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
         <strong style="font-size:13.5px;color:#831843;">1. Pharmacy & Registration Details</strong>
         <div class="grid grid-3">
           <div class="field"><label>Pharmacy Name (English)</label><input id="ss-name" class="input" value="${escHtml(form.pharmacyName)}" required /></div>
-          <div class="field"><label>फार्मेसीको नाम (नेपाली)</label><input id="ss-namene" class="input" value="${escHtml(form.pharmacyNameNe)}" /></div>
+          <div class="field">
+            <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span>फार्मेसीको नाम (नेपाली)</span>
+              <button type="button" id="ss-auto-ne" class="ne-toggle-pill on" style="cursor:pointer;">अ Auto</button>
+            </label>
+            <input id="ss-namene" class="input" value="${escHtml(form.pharmacyNameNe)}" placeholder="English मा लेख्नुहोस् → नेपाली बन्छ" />
+          </div>
           <div class="field"><label>Owner Name</label><input id="ss-owner" class="input" value="${escHtml(form.ownerName)}" /></div>
           <div class="field"><label>PAN Number (9 digits)</label><input id="ss-pan" class="input mono" value="${escHtml(form.panNumber)}" /></div>
           <div class="field"><label>Registration Number</label><input id="ss-reg" class="input" value="${escHtml(form.registrationNumber)}" /></div>
@@ -146,14 +153,43 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
     }
   });
 
+  const ssNameEn = container.querySelector('#ss-name') as HTMLInputElement;
+  const ssNameNe = container.querySelector('#ss-namene') as HTMLInputElement;
+  const ssHne = container.querySelector('#ss-hne') as HTMLTextAreaElement;
+  const ssFne = container.querySelector('#ss-fne') as HTMLTextAreaElement;
+  let ssManualNameNe = Boolean(form.pharmacyNameNe.trim());
+
+  const ssNameNeCtrl = attachNepaliInput(ssNameNe, { defaultEnabled: true, lang });
+  const ssHneCtrl = attachNepaliInput(ssHne, { defaultEnabled: true, lang });
+  const ssFneCtrl = attachNepaliInput(ssFne, { defaultEnabled: true, lang });
+
+  ssNameNe?.addEventListener('input', () => {
+    ssManualNameNe = Boolean(ssNameNe.value.trim());
+  });
+  ssNameEn?.addEventListener('input', () => {
+    if (!ssManualNameNe) {
+      ssNameNe.value = romanizedToNepali(ssNameEn.value);
+    }
+  });
+  container.querySelector('#ss-auto-ne')?.addEventListener('click', () => {
+    const src = ssNameEn.value.trim() || ssNameNe.value.trim();
+    ssNameNe.value = romanizedToNepali(src);
+    ssManualNameNe = false;
+    ssNameNeCtrl.setEnabled(true);
+  });
+
   container.querySelector('#shop-settings-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    ssNameNeCtrl.convertNow();
+    ssHneCtrl.convertNow();
+    ssFneCtrl.convertNow();
     const vatReg = (container.querySelector('#ss-vaton') as HTMLInputElement).checked;
+    const enNameVal = (container.querySelector('#ss-name') as HTMLInputElement).value.trim();
     const updated: ShopSettings = {
       ...form,
       id: 'default',
-      pharmacyName: (container.querySelector('#ss-name') as HTMLInputElement).value.trim(),
-      pharmacyNameNe: (container.querySelector('#ss-namene') as HTMLInputElement).value.trim(),
+      pharmacyName: enNameVal,
+      pharmacyNameNe: (container.querySelector('#ss-namene') as HTMLInputElement).value.trim() || romanizedToNepali(enNameVal),
       ownerName: (container.querySelector('#ss-owner') as HTMLInputElement).value.trim(),
       panNumber: (container.querySelector('#ss-pan') as HTMLInputElement).value.trim(),
       registrationNumber: (container.querySelector('#ss-reg') as HTMLInputElement).value.trim(),

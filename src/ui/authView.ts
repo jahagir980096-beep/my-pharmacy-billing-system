@@ -11,6 +11,7 @@ import { getDeviceName, pairWithServer, performFullBidirectionalSync } from '../
 import type { Language, LoginHistory, ShopSettings, User } from '../types';
 import { getTodayDualDate } from '../utils/bsCalendar';
 import { generateId, generateSalt, hashSecret, verifySecret } from '../utils/crypto';
+import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { showToast } from './helpers';
 import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
 
@@ -223,7 +224,13 @@ export function renderAuthScreen(params: {
               <form id="setup-form" class="grid" style="gap:14px;">
                 <div class="grid grid-3">
                   <div class="field"><label>${lang === 'ne' ? 'पसलको नाम (English) *' : 'Pharmacy Name (English) *'}</label><input id="s-name" class="input" value="${escHtml(shopForm.pharmacyName)}" placeholder="e.g. Himalayan Care Pharmacy" required /></div>
-                  <div class="field"><label>${lang === 'ne' ? 'पसलको नाम (नेपाली)' : 'Pharmacy Name (Nepali)'}</label><input id="s-namene" class="input" value="${escHtml(shopForm.pharmacyNameNe)}" placeholder="जस्तै: हिमालयन केयर फार्मेसी" /></div>
+                  <div class="field">
+                    <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                      <span>${lang === 'ne' ? 'पसलको नाम (नेपाली)' : 'Pharmacy Name (Nepali)'}</span>
+                      <button type="button" id="s-auto-ne" class="ne-toggle-pill on" style="cursor:pointer;">अ Auto</button>
+                    </label>
+                    <input id="s-namene" class="input" value="${escHtml(shopForm.pharmacyNameNe)}" placeholder="${lang === 'ne' ? 'English मा लेख्नुहोस् → नेपाली बन्छ (जस्तै: himalayan pharmacy)' : 'Type in English -> converts to नेपाली (e.g. himalayan pharmacy)'}" />
+                  </div>
                   <div class="field"><label>${lang === 'ne' ? 'संचालकको नाम (Owner) *' : 'Owner Name *'}</label><input id="s-owner" class="input" value="${escHtml(shopForm.ownerName)}" placeholder="Full Name" required /></div>
                   <div class="field"><label>PAN Number (9 Digits)</label><input id="s-pan" class="input mono" value="${escHtml(shopForm.panNumber)}" placeholder="609630237" /></div>
                   <div class="field"><label>Registration Number</label><input id="s-reg" class="input" value="${escHtml(shopForm.registrationNumber)}" /></div>
@@ -324,13 +331,45 @@ export function renderAuthScreen(params: {
       r.readAsDataURL(f);
     });
 
+    const nameEnInput = container.querySelector('#s-name') as HTMLInputElement;
+    const nameNeInput = container.querySelector('#s-namene') as HTMLInputElement;
+    let manualNameNe = Boolean(shopForm.pharmacyNameNe.trim());
+    const nameNeCtrl = attachNepaliInput(nameNeInput, {
+      defaultEnabled: true,
+      lang,
+      onValueChange: (val) => {
+        shopForm.pharmacyNameNe = val;
+      },
+    });
+    nameNeInput?.addEventListener('input', () => {
+      manualNameNe = Boolean(nameNeInput.value.trim());
+      shopForm.pharmacyNameNe = nameNeInput.value;
+    });
+    nameEnInput?.addEventListener('input', () => {
+      shopForm.pharmacyName = nameEnInput.value;
+      if (!manualNameNe) {
+        const autoNe = romanizedToNepali(nameEnInput.value);
+        nameNeInput.value = autoNe;
+        shopForm.pharmacyNameNe = autoNe;
+      }
+    });
+    container.querySelector('#s-auto-ne')?.addEventListener('click', () => {
+      const source = nameEnInput.value.trim() || nameNeInput.value.trim();
+      const converted = romanizedToNepali(source);
+      nameNeInput.value = converted;
+      shopForm.pharmacyNameNe = converted;
+      manualNameNe = false;
+      nameNeCtrl.setEnabled(true);
+    });
+
     container.querySelector('#setup-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = container.querySelector('#setup-err') as HTMLElement;
       errEl.style.display = 'none';
 
+      nameNeCtrl.convertNow();
       const name = (container.querySelector('#s-name') as HTMLInputElement).value.trim();
-      const nameNe = (container.querySelector('#s-namene') as HTMLInputElement).value.trim();
+      const nameNe = (container.querySelector('#s-namene') as HTMLInputElement).value.trim() || romanizedToNepali(name);
       const owner = (container.querySelector('#s-owner') as HTMLInputElement).value.trim();
       const uname = (container.querySelector('#o-user') as HTMLInputElement).value.trim().toLowerCase();
       const pass = (container.querySelector('#o-pass') as HTMLInputElement).value;

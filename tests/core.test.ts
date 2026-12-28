@@ -3,6 +3,7 @@ import { adToBs, bsToAd, formatBsDate, getNepalFiscalYear } from '../src/utils/b
 import { NEPAL_DISTRICTS, NEPAL_LOCAL_LEVELS, NEPAL_PROVINCES, getDistrictsByProvince, getLocalLevelsByDistrict } from '../src/utils/nepalAddress';
 import { calculateSaleUnits, decomposeStockPieces, normalizeConversion } from '../src/utils/unitConversion';
 import { numberToEnglishWords, numberToNepaliWords } from '../src/utils/numberToWords';
+import { romanizedToNepali } from '../src/utils/nepaliTransliterate';
 import { hashSecret, verifySecret, generateSalt } from '../src/utils/crypto';
 import {
   cancelInvoiceTransaction,
@@ -461,3 +462,19 @@ describe('5. Transactional POS Billing, Stock Integrity, Expired Block, Credit N
     expect(preSnap?.reason).toBe('pre_restore');
   });
 });
+
+describe('6. Offline Romanized English -> Nepali Devanagari Transliteration', () => {
+  test('converts common pharmacy names, Nepali names, and places accurately', () => {
+    expect(romanizedToNepali('Himalayan Care Pharmacy')).toBe('हिमालयन केयर फार्मेसी');
+    expect(romanizedToNepali('Shree Krishna Medical Hall')).toBe('श्री कृष्ण मेडिकल हल');
+    expect(romanizedToNepali('Ram Bahadur Thapa')).toBe('राम बहादुर थापा');
+    expect(romanizedToNepali('Putalisadak, Kathmandu')).toBe('पुतलीसडक, काठमाडौँ');
+  });
+
+  test('phonetically transliterates custom names and preserves existing Devanagari', () => {
+    expect(romanizedToNepali('prem')).toBe('प्रेम');
+    expect(romanizedToNepali('suman')).toBe('सुमन');
+    expect(romanizedToNepali('हिमालयन pharmacy')).toBe('हिमालयन फार्मेसी');
+  });
+});
+

@@ -233,8 +233,10 @@ class PharmacyApp {
       this.mobileMenuOpen = open;
       document.getElementById('app-sidebar')?.classList.toggle('open', open);
       document.getElementById('mob-backdrop')?.classList.toggle('open', open);
+      document.body.classList.toggle('scroll-locked', open);
     };
 
+    document.body.classList.toggle('scroll-locked', this.mobileMenuOpen);
     document.getElementById('btn-mob-menu')?.addEventListener('click', () => toggleMenu(!this.mobileMenuOpen));
     document.getElementById('mob-backdrop')?.addEventListener('click', () => toggleMenu(false));
     document.getElementById('btn-lang-switch')?.addEventListener('click', () => this.setLang(this.lang === 'ne' ? 'en' : 'ne'));
@@ -244,6 +246,8 @@ class PharmacyApp {
       btn.addEventListener('click', () => {
         this.route = btn.dataset.nav!;
         this.mobileMenuOpen = false;
+        document.body.classList.remove('scroll-locked');
+        window.scrollTo(0, 0);
         this.render();
       });
     });
@@ -254,6 +258,9 @@ class PharmacyApp {
       user: this.currentUser,
       navigate: (r) => {
         this.route = r;
+        this.mobileMenuOpen = false;
+        document.body.classList.remove('scroll-locked');
+        window.scrollTo(0, 0);
         this.render();
       },
       setLang: (l) => this.setLang(l),

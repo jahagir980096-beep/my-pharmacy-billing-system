@@ -16,6 +16,7 @@ import {
   getLocalLevelsByDistrict,
   getProvinces,
 } from '../utils/nepalAddress';
+import { attachNepaliInput } from '../utils/nepaliTransliterate';
 
 export function mountNepalAddressPicker(
   container: HTMLElement,
@@ -185,9 +186,18 @@ export function mountNepalAddressPicker(
       render();
     });
 
-    container.querySelector('[data-np="tole"]')?.addEventListener('input', (e) => {
+    const toleInput = container.querySelector('[data-np="tole"]') as HTMLInputElement | null;
+    toleInput?.addEventListener('input', (e) => {
       state = { ...state, tole: (e.target as HTMLInputElement).value };
       onChange(state);
+    });
+    attachNepaliInput(toleInput, {
+      defaultEnabled: lang === 'ne',
+      lang,
+      onValueChange: (val) => {
+        state = { ...state, tole: val };
+        onChange(state);
+      },
     });
 
     container.querySelector('[data-np="street"]')?.addEventListener('input', (e) => {
