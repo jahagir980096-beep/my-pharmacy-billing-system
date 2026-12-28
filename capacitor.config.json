@@ -1,0 +1,14 @@
+{
+  "appId": "com.mypharmacy.billing.nepal",
+  "appName": "MY PHARMACY BILLING SYSTEM",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#fff5f8"
+  }
+}

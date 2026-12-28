@@ -1,0 +1,18 @@
+{
+  "name": "MY PHARMACY BILLING SYSTEM",
+  "short_name": "My Pharmacy",
+  "description": "नेपालका औषधि पसलका लागि पूर्ण स्मार्ट बिलिङ तथा स्टक व्यवस्थापन एप",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fff5f8",
+  "theme_color": "#db2777",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

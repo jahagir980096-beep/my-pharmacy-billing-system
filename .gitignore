@@ -1,0 +1,27 @@
+# Build & runtime outputs
+node_modules/
+/dist/
+/data/
+.env*
+*.sqlite*
+.gitconfig
+android/
+release/
+*.log
+
+# Home directory & VM system files (do not commit)
+.android/
+.bash_history
+.bash_logout
+.bashrc
+.bun/
+.cache/
+.config/
+.gemini/
+.gradle/
+.local/
+.npm/
+.npmrc
+.profile
+.ssh/
+upload/
