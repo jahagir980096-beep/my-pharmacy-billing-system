@@ -100,7 +100,16 @@ jobs:
       - name: Package offline update ZIP
         shell: pwsh
         run: |
-          $installer = Get-ChildItem release -File -Filter "* Setup *.exe" | Select-Object -First 1
+          $latestContent = Get-Content "release/latest.yml" -Raw
+          $pathMatch = [regex]::Match($latestContent, '(?m)^path:\s*[''"]?([^''"\r\n]+)')
+          if (-not $pathMatch.Success) { throw "latest.yml does not contain the installer path." }
+          $installerName = $pathMatch.Groups[1].Value.Trim()
+          $installer = Get-ChildItem release -File | Where-Object { $_.Name -eq $installerName } | Select-Object -First 1
+          if (-not $installer) {
+            $installer = Get-ChildItem release -File | Where-Object {
+              $_.Name -match '^MY[.-].*Setup.*\.exe$'
+            } | Select-Object -First 1
+          }
           if (-not $installer) { throw "Windows setup installer was not generated." }
           if (-not (Test-Path "release/latest.yml")) { throw "Auto-update metadata latest.yml was not generated." }
           $zip = Join-Path $installer.DirectoryName "my-pharmacy-billing-system-update.zip"

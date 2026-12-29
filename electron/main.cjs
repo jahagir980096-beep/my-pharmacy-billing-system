@@ -69,7 +69,7 @@ async function extractOfflineInstaller(zipPath, destination) {
     'try {',
     '  if ($archive.Entries.Count -ne 1) { throw "ZIP must contain exactly one installer file." }',
     '  $entry = $archive.Entries[0]',
-    '  if ($entry.FullName -notmatch "^[^/\\\\]+\\.exe$" -or $entry.Name -notmatch "^MY[ .]+PHARMACY[ .]+BILLING[ .]+SYSTEM[ .]+Setup[ .]+.*\\.exe$") { throw "ZIP must contain the official Pharmacy Setup installer at its root." }',
+    '  if ($entry.FullName -notmatch "^[^/\\\\]+\\.exe$" -or $entry.Name -notmatch "^MY[ .-]+PHARMACY[ .-]+BILLING[ .-]+SYSTEM[ .-]+Setup[ .-]+.*\\.exe$") { throw "ZIP must contain the official Pharmacy Setup installer at its root." }',
     '  if ($entry.Length -le 0 -or $entry.Length -gt 1073741824) { throw "Installer size is invalid." }',
     '  $target = Join-Path $env:PHARMACY_UPDATE_DIR $entry.Name',
     '  $sourceStream = $entry.Open()',
