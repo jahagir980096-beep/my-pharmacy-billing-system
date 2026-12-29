@@ -52,13 +52,16 @@ npm run desktop:build
 
 ### Automatic Windows Updates
 
-The packaged Windows app checks the public GitHub Releases page for a newer version at startup. Updates are downloaded automatically and installed with the app restart.
+In the desktop app, open **Settings → App Updates**:
+
+- **Check online updates** checks the public GitHub Releases page and downloads a newer version automatically. The update installs when the app restarts. This option is for the installed Windows setup; portable builds use the offline ZIP.
+- **Install update from ZIP** lets you install an official release ZIP without an internet connection. The ZIP must contain only the official Windows Setup installer; the app asks for confirmation before closing and starting it.
 
 To publish a public desktop release:
 
 1. Commit and push the final code.
 2. Create and push a semantic version tag, for example `v1.0.1`.
-3. GitHub Actions builds the Windows NSIS and portable installers and publishes them as a public GitHub release.
+3. GitHub Actions builds the Windows NSIS and portable installers, creates the offline update ZIP, and publishes them as a public GitHub release.
 
 ```bash
 git tag v1.0.1

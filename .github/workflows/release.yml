@@ -32,3 +32,14 @@ jobs:
         run: npm run build && npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Package offline update ZIP
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem release -Filter "* Setup *.exe" | Select-Object -First 1
+          if (-not $installer) { throw "Windows setup installer was not generated." }
+          $zip = Join-Path $installer.DirectoryName "my-pharmacy-billing-system-update.zip"
+          Compress-Archive -LiteralPath $installer.FullName -DestinationPath $zip -Force
+          gh release upload $env:GITHUB_REF_NAME $zip --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
