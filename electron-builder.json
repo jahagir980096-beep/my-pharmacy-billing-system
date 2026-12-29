@@ -14,6 +14,13 @@
     "target": ["nsis", "portable"],
     "icon": "public/icon.svg"
   },
+  "publish": {
+    "provider": "github",
+    "owner": "jahagir980096-beep",
+    "repo": "my-pharmacy-billing-system",
+    "releaseType": "release",
+    "publishAutoUpdate": true
+  },
   "nsis": {
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
