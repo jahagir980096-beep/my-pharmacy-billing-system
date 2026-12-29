@@ -38,10 +38,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $packageVersion = [version](Get-Content package.json -Raw | ConvertFrom-Json).version
-          $latestTag = git tag --list "v*" --sort=-version:refname |
+          $tagOutput = git tag --list "v*" --sort=-version:refname
+          $tagExitCode = $LASTEXITCODE
+          if ($null -ne $tagExitCode -and $tagExitCode -ne 0) { throw "Could not list release tags." }
+          $latestTag = $tagOutput |
             Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
             Select-Object -First 1
-          if ($LASTEXITCODE -ne 0) { throw "Could not list release tags." }
           $latestVersion = $packageVersion
           if ($latestTag) {
             $tagVersion = [version]$latestTag.Substring(1)
