@@ -119,6 +119,16 @@ function initDatabase(dbPath) {
       created_at TEXT NOT NULL
     );
   `);
+  // Safe migration for existing databases: add server_updated_at to eliminate clock-skew missed syncs
+  try {
+    db.exec('ALTER TABLE sync_records ADD COLUMN server_updated_at TEXT');
+  } catch {
+    // column already exists
+  }
+  db.exec(`
+    UPDATE sync_records SET server_updated_at = updated_at WHERE server_updated_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_sync_server_updated_at ON sync_records(server_updated_at);
+  `);
   return db;
 }
 
@@ -209,6 +219,15 @@ export function createPharmacyServer(options = {}) {
         });
       }
 
+      // 1a. Setup Status (privacy-safe: only reports whether any user record already exists)
+      if (req.method === 'GET' && pathname === '/api/auth/setup-status') {
+        const userRow = db.prepare("SELECT COUNT(*) as total FROM sync_records WHERE entity_type = 'users'").get();
+        return sendJson(res, 200, {
+          ok: true,
+          hasUsers: Number(userRow?.total || 0) > 0,
+        });
+      }
+
       // 1b. Latest Release Check (matches electron-builder.json GitHub publish repo)
       if (req.method === 'GET' && pathname === '/api/update/latest') {
         let latestVersion = APP_VERSION;
@@ -256,10 +275,13 @@ export function createPharmacyServer(options = {}) {
       if (req.method === 'GET' && pathname === '/api/network/info') {
         const port = Number(server.address()?.port || process.env.PORT || 8080);
         const ips = getLocalIPv4Addresses();
-        const primaryIp = ips[0]?.address || '127.0.0.1';
+        const requestedIp = reqUrl.searchParams.get('ip') || '';
+        const chosenIp = ips.some((i) => i.address === requestedIp) ? requestedIp : ips[0]?.address || '127.0.0.1';
         const hostHeader = req.headers.host || `localhost:${port}`;
-        const serverUrl = ips[0] ? `http://${primaryIp}:${port}` : `http://${hostHeader}`;
+        const serverUrl = ips.length > 0 ? `http://${chosenIp}:${port}` : `http://${hostHeader}`;
         const pairingCode = getActivePairingCode();
+        const pairingUrl = `${serverUrl}/?syncUrl=${encodeURIComponent(serverUrl)}&pair=${encodeURIComponent(pairingCode)}`;
+        const countRow = db.prepare('SELECT COUNT(*) as total FROM sync_records').get();
 
         const shopRow = db
           .prepare("SELECT payload FROM sync_records WHERE entity_type = 'shopSettings' AND entity_id = 'default'")
@@ -281,9 +303,11 @@ export function createPharmacyServer(options = {}) {
           hostname: os.hostname(),
           port,
           ips,
-          primaryIp,
+          primaryIp: chosenIp,
           serverUrl,
           pairingCode,
+          pairingUrl,
+          recordsStored: countRow.total,
           shopName,
           qrPayload: JSON.stringify({
             type: 'MY_PHARMACY_LAN_SYNC',
@@ -333,6 +357,14 @@ export function createPharmacyServer(options = {}) {
         return sendJson(res, 200, { ok: true, devices });
       }
 
+      if (req.method === 'POST' && pathname === '/api/devices/unpair') {
+        const body = await readJsonBody(req);
+        const { deviceId } = body || {};
+        if (!deviceId) return sendJson(res, 400, { ok: false, error: 'deviceId required' });
+        db.prepare('DELETE FROM paired_devices WHERE device_id = ?').run(String(deviceId));
+        return sendJson(res, 200, { ok: true });
+      }
+
       // 5. Bi-directional Sync PUSH with Duplicate Invoice Prevention & Conflict Detection
       if (req.method === 'POST' && pathname === '/api/sync/push') {
         const body = await readJsonBody(req);
@@ -368,13 +400,14 @@ export function createPharmacyServer(options = {}) {
           "SELECT entity_id, payload FROM sync_records WHERE entity_type = 'invoices' AND invoice_number = ?"
         );
         const upsertStmt = db.prepare(`
-          INSERT INTO sync_records (entity_type, entity_id, transaction_id, invoice_number, version, updated_at, device_id, payload)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO sync_records (entity_type, entity_id, transaction_id, invoice_number, version, updated_at, server_updated_at, device_id, payload)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(entity_type, entity_id) DO UPDATE SET
             transaction_id = excluded.transaction_id,
             invoice_number = excluded.invoice_number,
             version = excluded.version,
             updated_at = excluded.updated_at,
+            server_updated_at = excluded.server_updated_at,
             device_id = excluded.device_id,
             payload = excluded.payload
         `);
@@ -441,7 +474,7 @@ export function createPharmacyServer(options = {}) {
               }
             }
 
-            upsertStmt.run(entityType, entityId, transactionId, invoiceNumber, version, updatedAt, deviceId, payloadStr);
+            upsertStmt.run(entityType, entityId, transactionId, invoiceNumber, version, updatedAt, now, deviceId, payloadStr);
             accepted++;
           }
 
@@ -473,20 +506,30 @@ export function createPharmacyServer(options = {}) {
         });
       }
 
-      // 6. Sync PULL
+      // 6. Sync PULL (uses server_updated_at >= since to eliminate clock-skew missed records)
       if (req.method === 'GET' && pathname === '/api/sync/pull') {
         const since = reqUrl.searchParams.get('since') || '';
         const deviceId = reqUrl.searchParams.get('deviceId') || 'unknown';
         const now = new Date().toISOString();
 
+        if (deviceId && deviceId !== 'unknown') {
+          db.prepare('UPDATE paired_devices SET last_seen_at = ?, status = ? WHERE device_id = ?').run(
+            now,
+            'connected',
+            deviceId
+          );
+        }
+
         const rows = since
           ? db
               .prepare(
-                'SELECT entity_type, entity_id, version, updated_at, payload FROM sync_records WHERE updated_at > ? ORDER BY updated_at ASC'
+                'SELECT entity_type, entity_id, version, updated_at, payload FROM sync_records WHERE COALESCE(server_updated_at, updated_at) >= ? ORDER BY COALESCE(server_updated_at, updated_at) ASC'
               )
               .all(since)
           : db
-              .prepare('SELECT entity_type, entity_id, version, updated_at, payload FROM sync_records ORDER BY updated_at ASC')
+              .prepare(
+                'SELECT entity_type, entity_id, version, updated_at, payload FROM sync_records ORDER BY COALESCE(server_updated_at, updated_at) ASC'
+              )
               .all();
 
         const records = rows.map((r) => ({
@@ -497,12 +540,19 @@ export function createPharmacyServer(options = {}) {
           payload: JSON.parse(r.payload),
         }));
 
+        const totalRow = db.prepare('SELECT COUNT(*) as total FROM sync_records').get();
+
         db.prepare(`
           INSERT INTO sync_audit (id, device_id, direction, pushed_count, pulled_count, duplicate_skipped, conflict_count, status, message, created_at)
           VALUES (?, ?, 'pull', 0, ?, 0, 0, 'success', ?, ?)
         `).run(crypto.randomUUID(), deviceId, records.length, `Pulled ${records.length} records`, now);
 
-        return sendJson(res, 200, { ok: true, records, serverTimestamp: now });
+        return sendJson(res, 200, {
+          ok: true,
+          records,
+          recordsStored: totalRow.total,
+          serverTimestamp: now,
+        });
       }
 
       if (req.method === 'GET' && pathname === '/api/sync/history') {

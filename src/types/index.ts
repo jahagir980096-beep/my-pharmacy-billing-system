@@ -111,6 +111,9 @@ export interface ShopSettings {
   language: Language;
   printer: PrinterSettings;
   setupCompleted: boolean;
+  licensePlan?: '1_month' | '1_year' | 'unlimited';
+  licenseActivatedAt?: string;
+  licenseExpiresAt?: string | null;
   updatedAt: string;
   version: number;
 }

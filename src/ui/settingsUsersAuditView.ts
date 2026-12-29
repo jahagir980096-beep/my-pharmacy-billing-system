@@ -1,7 +1,14 @@
 import { appendAuditLog, db, enqueueSyncRecord, getRoleDefaultPermissions } from '../db/database';
 import { connectBluetoothPrinter, escHtml } from '../services/receiptRenderer';
 import type { AuditLog, BillPrintLanguage, ShopSettings, User, UserRole } from '../types';
-import { generateId, generateSalt, hashSecret } from '../utils/crypto';
+import {
+  buildLicenseActivation,
+  checkLicenseStatus,
+  generateId,
+  generateSalt,
+  hashSecret,
+  identifyLicenseKey,
+} from '../utils/crypto';
 import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { openModal, showToast, type AppContext } from './helpers';
 import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
@@ -11,6 +18,15 @@ import { mountUpdatePanel } from './updatePanel';
 export async function renderSettingsView(container: HTMLElement, ctx: AppContext): Promise<void> {
   const { lang, settings, user } = ctx;
   const form: ShopSettings = structuredClone(settings);
+  const licStatus = checkLicenseStatus(settings);
+  const licExpiryText =
+    licStatus.plan === 'unlimited'
+      ? lang === 'ne'
+        ? 'असीमित (Unlimited Lifetime)'
+        : 'Unlimited Lifetime'
+      : `${licStatus.label} • ${lang === 'ne' ? 'बाँकी:' : 'Days left:'} ${licStatus.daysLeft ?? 0} (${
+          licStatus.expiresAt ? new Date(licStatus.expiresAt).toLocaleDateString() : '—'
+        })`;
 
   container.innerHTML = `
     <form id="shop-settings-form" class="grid" style="gap:14px;max-width:1020px;margin:0 auto;">
@@ -126,8 +142,14 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
           <div style="font-size:13px;color:#334155;margin-top:4px;">
             ${lang === 'ne' ? 'बनाउने:' : 'Created by'} <strong>Jahagir</strong>
           </div>
+          <div style="font-size:12px;color:#64748b;margin-top:3px;">
+            🔐 ${lang === 'ne' ? 'लाइसेंस:' : 'License:'} <strong style="color:${licStatus.expired ? '#be123c' : '#15803d'};">${escHtml(licExpiryText)}</strong>
+          </div>
         </div>
-        <a href="tel:+9779800961009" class="btn btn-soft btn-sm mono" style="text-decoration:none;">📞 +9779800961009</a>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <button type="button" id="ss-renew-lic" class="btn btn-outline btn-sm">🔑 ${lang === 'ne' ? 'Renew / Change Key' : 'Renew / Change Key'}</button>
+          <a href="tel:+9779800961009" class="btn btn-soft btn-sm mono" style="text-decoration:none;">📞 +9779800961009</a>
+        </div>
       </div>
     </form>`;
 
@@ -152,6 +174,57 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
       showDescription: true,
     });
   }
+
+  container.querySelector('#ss-renew-lic')?.addEventListener('click', () => {
+    openModal({
+      title: lang === 'ne' ? '🔐 लाइसेंस नवीकरण / अपग्रेड' : '🔐 Renew / Upgrade License Key',
+      size: 'sm',
+      bodyHtml: `
+        <form id="lic-modal-form" class="grid" style="gap:10px;">
+          <div style="font-size:12px;color:#475569;">${escHtml(licExpiryText)}</div>
+          <div class="field">
+            <label>${lang === 'ne' ? 'नयाँ Key (1 Month / 1 Year / Unlimited)' : 'Enter Key (1 Month / 1 Year / Unlimited)'}</label>
+            <input id="lic-modal-key" type="password" class="input mono" autocomplete="off" placeholder="••••••••" required />
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">✓ ${lang === 'ne' ? 'सक्रिय गर्नुहोस्' : 'Activate Key'}</button>
+        </form>`,
+      onMount(root, close) {
+        root.querySelector('#lic-modal-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const rawKey = (root.querySelector('#lic-modal-key') as HTMLInputElement).value;
+          const matched = await identifyLicenseKey(rawKey);
+          if (!matched) {
+            showToast(
+              lang === 'ne' ? 'गलत Key! Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।' : 'Invalid Key! Contact Jahagir (+9779800961009).',
+              'err'
+            );
+            return;
+          }
+          const nowIso = new Date().toISOString();
+          const current = (await db.get('shopSettings', 'default')) || settings;
+          const updated: ShopSettings = {
+            ...current,
+            ...buildLicenseActivation(matched.plan, nowIso),
+            updatedAt: nowIso,
+            version: (current.version || 1) + 1,
+          };
+          await db.put('shopSettings', updated);
+          await enqueueSyncRecord('shopSettings', updated.id, updated);
+          await appendAuditLog({
+            entityType: 'settings',
+            entityId: 'default',
+            action: 'LICENSE_RENEWED',
+            summary: `License updated to ${matched.label}`,
+            user,
+          });
+          await ctx.refreshSettings();
+          close();
+          showToast(`${matched.label} activated!`, 'ok');
+          await renderSettingsView(container, ctx);
+        });
+      },
+    });
+  });
 
   container.querySelector('#ss-logo')?.addEventListener('change', (e) => {
     const f = (e.target as HTMLInputElement).files?.[0];

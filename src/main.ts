@@ -1,7 +1,15 @@
 import { createDefaultShopSettings, db, onDatabaseChange } from './db/database';
 import { t } from './i18n/translations';
 import { escHtml } from './services/receiptRenderer';
-import { getSavedServerUrl, performFullBidirectionalSync } from './services/syncService';
+import {
+  checkAutoPairFromUrl,
+  getSavedServerUrl,
+  isApplyingRemoteSync,
+  isAutoSyncEnabled,
+  performFullBidirectionalSync,
+  probeSameOriginSqliteServer,
+  scheduleAutoWifiSync,
+} from './services/syncService';
 import {
   flushRealtimeAutoBackup,
   flushRealtimeBackupOnClose,
@@ -10,6 +18,7 @@ import {
 } from './services/zipAndExcel';
 import type { Language, ShopSettings, User } from './types';
 import { getTodayDualDate } from './utils/bsCalendar';
+import { checkLicenseStatus } from './utils/crypto';
 import { renderAuthScreen } from './ui/authView';
 import { renderBackupView } from './ui/backupView';
 import { renderBillsView } from './ui/billsView';
@@ -22,7 +31,7 @@ import { renderReportsView } from './ui/reportsView';
 import { renderAppSetupView } from './ui/appSetupView';
 import { renderAuditLogView, renderSettingsView, renderUsersView } from './ui/settingsUsersAuditView';
 import { renderStockAlertsView } from './ui/stockAlertsView';
-import { isAutoSyncEnabled, renderSyncView } from './ui/syncView';
+import { renderSyncView } from './ui/syncView';
 import { openUpdateModal, subscribeDesktopUpdateBadge } from './ui/updatePanel';
 
 const SESSION_USER_KEY = 'my_pharmacy_session_uid';
@@ -117,6 +126,26 @@ class PharmacyApp {
       }
     });
 
+    // Auto-pair automatically when a mobile phone opens the PC's QR pairing link (?pair=XXXXXX)
+    try {
+      const qrPair = await checkAutoPairFromUrl();
+      if (qrPair.paired) {
+        showToast(
+          this.lang === 'ne'
+            ? 'Wi-Fi SQLite सर्भरसँग QR Pairing र सिङ्क सफल भयो!'
+            : 'Paired & synced with PC SQLite database via QR!',
+          'ok'
+        );
+      } else if (qrPair.error) {
+        showToast(qrPair.error, 'err');
+      }
+    } catch {
+      // continue startup normally
+    }
+
+    // Detect if running directly against the embedded SQLite LAN server (PC Electron / npm start)
+    const hasLocalSqlite = await probeSameOriginSqliteServer();
+
     // Auto-restore latest real-time backup immediately when app opens on empty storage
     try {
       const autoRes = await tryAutoRestoreOnAppOpen();
@@ -134,9 +163,12 @@ class PharmacyApp {
 
     await this.loadBootstrapData();
 
-    // Real-time power-fail-safe auto-backup (JSON + Excel) almost instantly after every DB write
+    // Real-time power-fail-safe auto-backup (JSON + Excel) + live Wi-Fi SQLite sync after every DB write
     onDatabaseChange(() => {
       scheduleRealtimeAutoBackup(300);
+      if (!isApplyingRemoteSync()) {
+        scheduleAutoWifiSync(1200);
+      }
     });
 
     // Expose hook for Electron desktop window 'close' (X button) so it waits for backup FIRST
@@ -161,20 +193,26 @@ class PharmacyApp {
       }
     });
 
-    // Save initial baseline backup immediately if DB already has data
+    // Save initial baseline backup & push initial data to SQLite server if present
     if (this.users.length > 0) {
       scheduleRealtimeAutoBackup(400);
     }
+    if ((hasLocalSqlite || isAutoSyncEnabled()) && isAutoSyncEnabled()) {
+      scheduleAutoWifiSync(800);
+    }
 
-    // Power-fail safety heartbeat (every 30s) + Auto-sync interval
+    // Periodic Wi-Fi SQLite sync (every 10s — works on offline LAN even without internet!)
+    let heartbeatTick = 0;
     this.syncTimer = window.setInterval(() => {
-      if (this.users.length > 0) {
+      heartbeatTick++;
+      // Power-fail backup safety heartbeat every 30s (every 3rd tick)
+      if (heartbeatTick % 3 === 0 && this.users.length > 0) {
         void flushRealtimeAutoBackup('auto');
       }
-      if (this.currentUser && isAutoSyncEnabled() && navigator.onLine) {
+      if (isAutoSyncEnabled()) {
         performFullBidirectionalSync(getSavedServerUrl()).catch(() => {});
       }
-    }, 30000);
+    }, 10000);
 
     this.render();
   }
@@ -360,6 +398,24 @@ class PharmacyApp {
           this.route = updatedShop && !updatedShop.pharmacyName.trim() ? 'setup' : 'dashboard';
           this.navHistory = [this.route];
           this.navIndex = 0;
+          this.render();
+        },
+      });
+      return;
+    }
+
+    const licenseStatus = checkLicenseStatus(this.settings);
+    if (licenseStatus.expired) {
+      renderAuthScreen({
+        container: this.root,
+        mode: 'expired',
+        settings: this.settings,
+        users: this.users,
+        lang: this.lang,
+        onLangChange: (l) => this.setLang(l),
+        onAuthenticated: () => {},
+        onLicenseRenewed: (updatedShop) => {
+          this.settings = updatedShop;
           this.render();
         },
       });

@@ -54,7 +54,7 @@ npm run desktop:build
 
 In the desktop app, open **Settings → App Updates**:
 
-- **Check online updates** checks the public GitHub Releases page and downloads a newer version automatically. The update installs when the app restarts. This option is for the installed Windows setup; portable builds use the offline ZIP.
+- **Check online updates** checks the public GitHub Releases page and downloads a newer version automatically. The update installs when the app restarts.
 - **Install update from ZIP** lets you install an official release ZIP without an internet connection. The ZIP must contain only the official Windows Setup installer; the app asks for confirmation before closing and starting it.
 
-Every push or merge to `main` starts the Windows release workflow. It increments the patch version, builds the NSIS and portable installers, creates the offline update ZIP, and publishes a public GitHub release. A manual run is also available from the repository's Actions tab.
+Every push or merge to `main` starts the release workflow. It increments the patch version, builds the Windows NSIS Setup installer (`.exe` + offline update `.zip`) and the Android mobile app (`.apk` with Wi-Fi SQLite QR sync & camera permissions), and publishes both to a single public GitHub release. A manual run is also available from the repository's Actions tab.

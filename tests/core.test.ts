@@ -31,6 +31,7 @@ import {
   unlockBackupFile,
 } from '../src/services/zipAndExcel';
 import { buildSimplePdfBytes, generateQrSvg } from '../src/services/pdfAndQr';
+import { parseSyncQrData } from '../src/services/syncService';
 import type { Medicine, MedicineBatch, Supplier, User } from '../src/types';
 
 describe('1. Bikram Sambat (BS) <-> AD Calendar', () => {
@@ -666,5 +667,25 @@ describe('8. Dual Excel+JSON Backup & Real-Time Auto-Restore on App Open', () =>
   });
 });
 
+describe('9. Wi-Fi SQLite QR Code Pairing Parser', () => {
+  test('parses JSON QR payload, Phone Camera pairing URL, and plain 6-digit code', () => {
+    const jsonQr = parseSyncQrData(
+      JSON.stringify({
+        type: 'MY_PHARMACY_LAN_SYNC',
+        serverUrl: 'http://192.168.1.50:8080/',
+        pairingCode: '654321',
+      })
+    );
+    expect(jsonQr).toEqual({ serverUrl: 'http://192.168.1.50:8080', pairingCode: '654321' });
 
+    const urlQr = parseSyncQrData(
+      'http://192.168.1.50:8080/?syncUrl=http%3A%2F%2F192.168.1.50%3A8080&pair=778899'
+    );
+    expect(urlQr).toEqual({ serverUrl: 'http://192.168.1.50:8080', pairingCode: '778899' });
 
+    const plainCode = parseSyncQrData('123456');
+    expect(plainCode).toEqual({ pairingCode: '123456' });
+
+    expect(parseSyncQrData('not-a-qr')).toBeNull();
+  });
+});

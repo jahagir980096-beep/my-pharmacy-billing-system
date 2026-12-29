@@ -22,6 +22,8 @@ test('Local Network SQLite Server: health, pairing, push, duplicate invoice prev
     assert.equal(netInfo.ok, true);
     assert.ok(netInfo.pairingCode.length === 6);
     assert.ok(netInfo.qrPayload.includes('MY_PHARMACY_LAN_SYNC'));
+    assert.ok(typeof netInfo.pairingUrl === 'string' && netInfo.pairingUrl.includes(`pair=${netInfo.pairingCode}`));
+    assert.equal(netInfo.recordsStored, 0);
 
     // 2. Reject invalid pairing code
     const badPair = await fetch(`${base}/api/devices/pair`, {
@@ -106,6 +108,49 @@ test('Local Network SQLite Server: health, pairing, push, duplicate invoice prev
     const pull = await (await fetch(`${base}/api/sync/pull?deviceId=MOB-2`)).json();
     assert.equal(pull.ok, true);
     assert.equal(pull.records.length, 2);
+    assert.equal(pull.recordsStored, 2);
+
+    // 7. Clock-skew safety: client pushes record with an older client updatedAt after pull cursor
+    const cursorBeforePush = pull.serverTimestamp;
+    await new Promise((r) => setTimeout(r, 15));
+    const oldClockCust = {
+      id: 'cust_skew_1',
+      name: 'Ram Pharmacy',
+      version: 1,
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    };
+    const pushSkew = await (
+      await fetch(`${base}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'MOB-1',
+          deviceName: 'Android POS',
+          records: [{ entityType: 'customers', entityId: oldClockCust.id, payload: oldClockCust }],
+        }),
+      })
+    ).json();
+    assert.equal(pushSkew.accepted, 1);
+
+    const pullAfterSkew = await (
+      await fetch(`${base}/api/sync/pull?since=${encodeURIComponent(cursorBeforePush)}&deviceId=MOB-2`)
+    ).json();
+    assert.ok(
+      pullAfterSkew.records.some((r) => r.entityType === 'customers' && r.entityId === 'cust_skew_1'),
+      'Pull must include records written after server cursor even with older client clock'
+    );
+
+    // 8. Unpair removes paired device
+    const unpairRes = await (
+      await fetch(`${base}/api/devices/unpair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'MOB-1' }),
+      })
+    ).json();
+    assert.equal(unpairRes.ok, true);
+    const devicesAfter = await (await fetch(`${base}/api/devices`)).json();
+    assert.ok(!devicesAfter.devices.some((d) => d.device_id === 'MOB-1'));
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

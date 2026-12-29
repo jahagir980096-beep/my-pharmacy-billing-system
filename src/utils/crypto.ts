@@ -117,6 +117,129 @@ export async function verifySecret(secret: string, salt: string, expectedHash: s
   return diff === 0;
 }
 
+export type LicensePlanId = '1_month' | '1_year' | 'unlimited';
+
+export interface MatchedLicenseKey {
+  plan: LicensePlanId;
+  label: string;
+  durationDays: number | null;
+}
+
+const LICENSE_KEY_ENTRIES: Array<MatchedLicenseKey & { salt: string; hash: string }> = [
+  {
+    plan: '1_month',
+    label: '1 Month Plan (30 Days)',
+    durationDays: 30,
+    salt: 'a9b4c55283116cdefc2ebe74c6c11fe7',
+    hash: 's256:7cc65277eb84e77e96eb0a28a86c32f40016e9a775196d72965e50ea01b42303',
+  },
+  {
+    plan: '1_year',
+    label: '1 Year Plan (365 Days)',
+    durationDays: 365,
+    salt: '32adcc754a94ad30a880b6a18bd97652',
+    hash: 's256:17a9bb282ff9e993a4738355f367ec0ea696f1283d91ae292395b8c678f523af',
+  },
+  {
+    plan: 'unlimited',
+    label: 'Unlimited Lifetime Plan',
+    durationDays: null,
+    salt: 'f0da2b960bfd17eca896d0c1a045dfe3',
+    hash: 's256:8e793c00c42bc6cff5776e9e35379d5f99b1cf92d945fb93d72f5e1d9772cb90',
+  },
+];
+
+export async function identifyLicenseKey(inputKey: string): Promise<MatchedLicenseKey | null> {
+  const normalized = String(inputKey || '').trim().toUpperCase();
+  if (!normalized) return null;
+  for (const entry of LICENSE_KEY_ENTRIES) {
+    if (await verifySecret(normalized, entry.salt, entry.hash)) {
+      return { plan: entry.plan, label: entry.label, durationDays: entry.durationDays };
+    }
+  }
+  return null;
+}
+
+export async function verifyOwnerSetupKey(inputKey: string): Promise<boolean> {
+  return (await identifyLicenseKey(inputKey)) !== null;
+}
+
+export function buildLicenseActivation(plan: LicensePlanId, nowIso: string = new Date().toISOString()): {
+  licensePlan: LicensePlanId;
+  licenseActivatedAt: string;
+  licenseExpiresAt: string | null;
+} {
+  const entry = LICENSE_KEY_ENTRIES.find((e) => e.plan === plan) || LICENSE_KEY_ENTRIES[2];
+  if (entry.durationDays === null) {
+    return {
+      licensePlan: 'unlimited',
+      licenseActivatedAt: nowIso,
+      licenseExpiresAt: null,
+    };
+  }
+  const expiresMs = new Date(nowIso).getTime() + entry.durationDays * 24 * 60 * 60 * 1000;
+  return {
+    licensePlan: entry.plan,
+    licenseActivatedAt: nowIso,
+    licenseExpiresAt: new Date(expiresMs).toISOString(),
+  };
+}
+
+const LICENSE_CLOCK_KEY = 'my_pharmacy_license_last_seen';
+
+export function checkLicenseStatus(settings: {
+  setupCompleted?: boolean;
+  licensePlan?: LicensePlanId;
+  licenseExpiresAt?: string | null;
+}): {
+  expired: boolean;
+  plan: LicensePlanId;
+  label: string;
+  expiresAt: string | null;
+  daysLeft: number | null;
+} {
+  const plan: LicensePlanId = settings.licensePlan || 'unlimited';
+  const entry = LICENSE_KEY_ENTRIES.find((e) => e.plan === plan) || LICENSE_KEY_ENTRIES[2];
+  if (plan === 'unlimited' || !settings.licenseExpiresAt) {
+    return {
+      expired: false,
+      plan: 'unlimited',
+      label: entry.label,
+      expiresAt: null,
+      daysLeft: null,
+    };
+  }
+
+  let effectiveNowMs = Date.now();
+  try {
+    const savedRaw = localStorage.getItem(LICENSE_CLOCK_KEY);
+    const savedMs = savedRaw ? Number(savedRaw) : 0;
+    if (Number.isFinite(savedMs) && savedMs > effectiveNowMs) {
+      // Basic clock-rollback guard
+      effectiveNowMs = savedMs;
+    } else {
+      localStorage.setItem(LICENSE_CLOCK_KEY, String(effectiveNowMs));
+    }
+  } catch {
+    // ignore storage errors in headless tests
+  }
+
+  const expiryMs = new Date(settings.licenseExpiresAt).getTime();
+  if (!Number.isFinite(expiryMs)) {
+    return { expired: false, plan, label: entry.label, expiresAt: null, daysLeft: null };
+  }
+  const diffMs = expiryMs - effectiveNowMs;
+  const expired = diffMs <= 0;
+  const daysLeft = expired ? 0 : Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  return {
+    expired,
+    plan,
+    label: entry.label,
+    expiresAt: settings.licenseExpiresAt,
+    daysLeft,
+  };
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(bytes).toString('base64');

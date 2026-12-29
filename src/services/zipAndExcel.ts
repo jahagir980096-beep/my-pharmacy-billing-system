@@ -1072,6 +1072,14 @@ export async function restoreSelectedDatasets(params: {
     user: params.user,
   });
 
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('my_pharmacy_last_pull_at');
+    }
+  } catch {
+    // ignore
+  }
+
   return { preRestoreSnapshotId, restoredCounts };
 }
 

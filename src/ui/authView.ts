@@ -6,11 +6,25 @@ import {
   getRoleDefaultPermissions,
 } from '../db/database';
 import { t } from '../i18n/translations';
+import { openBarcodeScannerModal } from '../services/barcodeScanner';
 import { escHtml } from '../services/receiptRenderer';
-import { getDeviceName, pairWithServer, performFullBidirectionalSync } from '../services/syncService';
+import {
+  getDeviceName,
+  pairWithServer,
+  parseSyncQrData,
+  performFullBidirectionalSync,
+} from '../services/syncService';
 import type { Language, LoginHistory, ShopSettings, User } from '../types';
 import { getTodayDualDate } from '../utils/bsCalendar';
-import { generateId, generateSalt, hashSecret, verifySecret } from '../utils/crypto';
+import {
+  buildLicenseActivation,
+  checkLicenseStatus,
+  generateId,
+  generateSalt,
+  hashSecret,
+  identifyLicenseKey,
+  verifySecret,
+} from '../utils/crypto';
 import { showToast } from './helpers';
 import { mountUpdatePanel } from './updatePanel';
 import {
@@ -23,15 +37,105 @@ import {
 
 export function renderAuthScreen(params: {
   container: HTMLElement;
-  mode: 'setup' | 'login';
+  mode: 'setup' | 'login' | 'expired';
   settings: ShopSettings;
   users: User[];
   lang: Language;
   onLangChange: (l: Language) => void;
   onAuthenticated: (user: User, updatedSettings?: ShopSettings) => void;
+  onLicenseRenewed?: (updatedSettings: ShopSettings) => void;
 }): void {
-  const { container, mode, settings, users, lang, onLangChange, onAuthenticated } = params;
+  const { container, mode, settings, users, lang, onLangChange, onAuthenticated, onLicenseRenewed } = params;
   const today = getTodayDualDate();
+
+  if (mode === 'expired') {
+    const status = checkLicenseStatus(settings);
+    const expiryLabel = status.expiresAt ? new Date(status.expiresAt).toLocaleDateString() : '—';
+    const shopTitle =
+      lang === 'ne' && settings.pharmacyNameNe
+        ? settings.pharmacyNameNe
+        : settings.pharmacyName || t(lang, 'appName');
+
+    container.innerHTML = `
+      <div class="auth-wrap">
+        <div class="auth-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+            <span class="date-pill tabular-nums">${escHtml(today.bs)} BS • ${escHtml(today.ad)} AD</span>
+            <button type="button" id="exp-lang-btn" class="btn btn-soft btn-sm">${lang === 'ne' ? 'English' : 'नेपाली'}</button>
+          </div>
+          <div style="text-align:center;margin-bottom:16px;">
+            <div style="width:54px;height:54px;border-radius:16px;background:#fff1f2;border:2px solid #fecdd3;color:#be123c;font-size:26px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:8px;">⏳</div>
+            <h1 style="margin:0;font-size:19px;font-weight:900;color:#881337;">${lang === 'ne' ? 'लाइसेंस म्याद सकियो' : 'License Expired'}</h1>
+            <div style="font-size:12.5px;color:#475569;margin-top:4px;font-weight:700;">${escHtml(shopTitle)}</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:4px;">
+              ${escHtml(status.label)} • ${lang === 'ne' ? 'म्याद सकिएको मिति:' : 'Expired on:'} <strong>${escHtml(expiryLabel)}</strong>
+            </div>
+          </div>
+
+          <div id="exp-err" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:12px;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;font-size:12px;font-weight:700;"></div>
+
+          <form id="renew-form" class="grid" style="gap:10px;">
+            <div class="field">
+              <label>${lang === 'ne' ? '🔐 नयाँ Activation Key राख्नुहोस् (1M / 1Y / Unlimited)' : '🔐 Enter New Activation Key (1M / 1Y / Unlimited)'}</label>
+              <input id="exp-key" type="password" class="input mono" placeholder="${lang === 'ne' ? 'नयाँ की राख्नुहोस्...' : 'Enter renewal key...'}" autocomplete="off" required />
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">
+              ✓ ${lang === 'ne' ? 'नवीकरण गर्नुहोस् र डाटा खोल्नुहोस्' : 'Activate & Unlock App'}
+            </button>
+          </form>
+
+          <div style="margin-top:12px;padding:10px 12px;border-radius:12px;background:#fdf2f8;border:1px solid #fbcfe8;font-size:11.5px;color:#831843;text-align:center;line-height:1.45;">
+            ${
+              lang === 'ne'
+                ? 'तपाईंको सबै बिल र औषधि डाटा पूर्ण सुरक्षित छ। नयाँ Key का लागि सम्पर्क गर्नुहोस्:'
+                : 'All your billing & stock data is 100% safe. Contact for a renewal key:'
+            }<br />
+            <strong>Jahagir</strong> • <a href="tel:+9779800961009" class="mono" style="color:#db2777;font-weight:800;text-decoration:none;">+9779800961009</a>
+          </div>
+        </div>
+      </div>`;
+
+    container.querySelector('#exp-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
+    container.querySelector('#renew-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = container.querySelector('#exp-err') as HTMLElement;
+      errEl.style.display = 'none';
+      const rawKey = (container.querySelector('#exp-key') as HTMLInputElement).value;
+      const matched = await identifyLicenseKey(rawKey);
+      if (!matched) {
+        errEl.textContent =
+          lang === 'ne'
+            ? 'गलत Activation Key! सही की का लागि Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।'
+            : 'Invalid Activation Key! Please contact Jahagir (+9779800961009) for a valid key.';
+        errEl.style.display = 'block';
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const license = buildLicenseActivation(matched.plan, nowIso);
+      const updatedShop: ShopSettings = {
+        ...settings,
+        ...license,
+        updatedAt: nowIso,
+        version: (settings.version || 1) + 1,
+      };
+      await db.put('shopSettings', updatedShop);
+      await enqueueSyncRecord('shopSettings', updatedShop.id, updatedShop);
+      const actor = users.find((u) => u.role === 'owner') || users[0];
+      if (actor) {
+        await appendAuditLog({
+          entityType: 'settings',
+          entityId: 'default',
+          action: 'LICENSE_RENEWED',
+          summary: `License renewed: ${matched.label}`,
+          user: actor,
+        });
+      }
+      showToast(`${matched.label} activated!`, 'ok');
+      if (onLicenseRenewed) onLicenseRenewed(updatedShop);
+      else window.location.reload();
+    });
+    return;
+  }
 
   if (mode === 'login') {
     let tab: 'password' | 'pin' = 'password';
@@ -198,9 +302,10 @@ export function renderAuthScreen(params: {
     return;
   }
 
-  // First-Run Setup (Simple Create Account — shop details are configured inside App Setup)
+  // First-Run Setup (Locked by Secret Key — shop details are configured inside App Setup)
   let setupTab: 'new_shop' | 'join_wifi' | 'restore_backup' = 'new_shop';
   let inspectedSetupBackup: InspectedBackupFile | null = null;
+  let serverHasExistingUsers = false;
 
   const paintSetup = () => {
     container.innerHTML = `
@@ -259,12 +364,30 @@ export function renderAuthScreen(params: {
               : setupTab === 'join_wifi'
               ? `
               <form id="join-form" class="grid" style="gap:10px;">
-                <div class="field"><label>Main Server LAN URL</label><input id="j-url" type="url" class="input" placeholder="http://192.168.1.50:8080" required /></div>
-                <div class="field"><label>6-Digit Pairing Code</label><input id="j-code" type="text" class="input mono" placeholder="123456" required /></div>
-                <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">${lang === 'ne' ? 'जोड्नुहोस् र डाटा सिङ्क गर्नुहोस्' : 'Pair & Pull Shop Database'}</button>
+                <button type="button" id="j-scan-qr" class="btn btn-soft" style="width:100%;padding:11px;font-weight:800;">
+                  📷 ${lang === 'ne' ? 'PC को QR स्क्यान गरेर जोड्नुहोस्' : 'Scan PC QR Code to Connect'}
+                </button>
+                <div class="field"><label>Main PC SQLite Server URL</label><input id="j-url" type="url" class="input mono" placeholder="http://192.168.1.50:8080" required /></div>
+                <div class="field"><label>6-Digit Pairing Code (or paste QR)</label><input id="j-code" type="text" class="input mono" placeholder="123456" required /></div>
+                <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">${lang === 'ne' ? 'जोड्नुहोस् र SQLite डाटा तान्नुहोस्' : 'Pair & Pull SQLite Shop Data'}</button>
               </form>`
               : `
               <form id="setup-form" class="grid" style="gap:12px;">
+                ${
+                  serverHasExistingUsers
+                    ? `<div style="padding:9px 12px;border-radius:12px;background:#fff7ed;color:#9a3412;border:1px solid #fed7aa;font-size:11.5px;font-weight:700;line-height:1.45;">
+                        ${
+                          lang === 'ne'
+                            ? '⚠ यो PC को SQLite डाटाबेसमा पहिले नै खाता बनिसकेको छ। नयाँ आईडी नबनाई "Restore" वा "Join Wi-Fi" बाट जोड्नुहोस्।'
+                            : '⚠ An account already exists in this PC SQLite database. Use "Restore" or "Join Wi-Fi" instead of creating a new ID.'
+                        }
+                      </div>`
+                    : ''
+                }
+                <div class="field">
+                  <label>${lang === 'ne' ? '🔐 सेक्रेट कि (Secret Key) *' : '🔐 Secret Key *'}</label>
+                  <input id="o-secret" type="password" class="input mono" placeholder="${lang === 'ne' ? 'आईडी बनाउन सेक्रेट कि राख्नुहोस्' : 'Enter Secret Key to create ID'}" autocomplete="off" required />
+                </div>
                 <div class="field">
                   <label>${lang === 'ne' ? 'पूरा नाम (Full Name) *' : 'Full Name *'}</label>
                   <input id="o-full" class="input" placeholder="${lang === 'ne' ? 'आफ्नो पूरा नाम लेख्नुहोस्' : 'Enter your full name'}" autocomplete="name" required />
@@ -287,8 +410,8 @@ export function renderAuthScreen(params: {
                 <div style="font-size:11.5px;color:#64748b;text-align:center;line-height:1.45;">
                   ${
                     lang === 'ne'
-                      ? 'पसलको नाम, ठेगाना, PAN/VAT र अन्य विवरण लगइनपछि एपभित्र "App Setup" मा सेट गर्नुहोस्।'
-                      : 'Shop name, address, PAN/VAT & details will be set up inside the app after login.'
+                      ? 'एक पटक आईडी बनेपछि फेरि नयाँ आईडी बनाउन मिल्दैन। सेक्रेट कि का लागि Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।'
+                      : 'Once an ID is created, it cannot be recreated. For the Secret Key, contact Jahagir (+9779800961009).'
                   }
                 </div>
               </form>`
@@ -353,14 +476,58 @@ export function renderAuthScreen(params: {
     }
 
     if (setupTab === 'join_wifi') {
+      const connectWith = async (rawUrl: string, rawCode: string) => {
+        const errEl = container.querySelector('#setup-err') as HTMLElement;
+        errEl.style.display = 'none';
+        let url = rawUrl.trim();
+        let code = rawCode.trim();
+        const parsed = parseSyncQrData(code);
+        if (parsed?.serverUrl) url = parsed.serverUrl;
+        if (parsed?.pairingCode) code = parsed.pairingCode;
+        if (!url || !code) {
+          errEl.textContent = lang === 'ne' ? 'Server URL र Pairing Code आवश्यक छ।' : 'Server URL and Pairing Code are required.';
+          errEl.style.display = 'block';
+          return;
+        }
+        await pairWithServer({ serverUrl: url, pairingCode: code });
+        await performFullBidirectionalSync(url, { fullScan: true });
+        showToast(lang === 'ne' ? 'SQLite डाटा सिङ्क सफल!' : 'Paired & synced with SQLite server!', 'ok');
+        window.location.reload();
+      };
+
+      container.querySelector('#j-scan-qr')?.addEventListener('click', () => {
+        openBarcodeScannerModal({
+          lang,
+          title: lang === 'ne' ? 'Wi-Fi SQLite QR स्क्यानर' : 'Scan Wi-Fi SQLite QR Code',
+          onDetected: async (raw) => {
+            const parsed = parseSyncQrData(raw);
+            if (!parsed?.pairingCode) {
+              const errEl = container.querySelector('#setup-err') as HTMLElement;
+              errEl.textContent = lang === 'ne' ? 'यो valid Pharmacy Sync QR होइन।' : 'Not a valid Pharmacy Sync QR code.';
+              errEl.style.display = 'block';
+              return;
+            }
+            const urlEl = container.querySelector('#j-url') as HTMLInputElement;
+            const codeEl = container.querySelector('#j-code') as HTMLInputElement;
+            if (parsed.serverUrl) urlEl.value = parsed.serverUrl;
+            codeEl.value = parsed.pairingCode;
+            try {
+              await connectWith(parsed.serverUrl || urlEl.value, parsed.pairingCode);
+            } catch (err) {
+              const errEl = container.querySelector('#setup-err') as HTMLElement;
+              errEl.textContent = err instanceof Error ? err.message : 'Failed to connect';
+              errEl.style.display = 'block';
+            }
+          },
+        });
+      });
+
       container.querySelector('#join-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const url = (container.querySelector('#j-url') as HTMLInputElement).value.trim();
-        const code = (container.querySelector('#j-code') as HTMLInputElement).value.trim();
+        const url = (container.querySelector('#j-url') as HTMLInputElement).value;
+        const code = (container.querySelector('#j-code') as HTMLInputElement).value;
         try {
-          await pairWithServer({ serverUrl: url, pairingCode: code });
-          await performFullBidirectionalSync(url);
-          window.location.reload();
+          await connectWith(url, code);
         } catch (err) {
           const errEl = container.querySelector('#setup-err') as HTMLElement;
           errEl.textContent = err instanceof Error ? err.message : 'Failed to connect';
@@ -375,10 +542,39 @@ export function renderAuthScreen(params: {
       const errEl = container.querySelector('#setup-err') as HTMLElement;
       errEl.style.display = 'none';
 
+      const secretKey = (container.querySelector('#o-secret') as HTMLInputElement).value;
       const fullName = (container.querySelector('#o-full') as HTMLInputElement).value.trim();
       const uname = (container.querySelector('#o-user') as HTMLInputElement).value.trim().toLowerCase();
       const pass = (container.querySelector('#o-pass') as HTMLInputElement).value;
       const pin = (container.querySelector('#o-pin') as HTMLInputElement).value.trim();
+
+      const existingUsers = await db.getAll('users');
+      const existingShop = await db.get('shopSettings', 'default');
+      if (existingShop?.setupCompleted && existingUsers.length > 0) {
+        errEl.textContent =
+          lang === 'ne'
+            ? 'यस सिस्टममा पहिले नै आईडी बनिसकेको छ। कृपया Login गर्नुहोस्।'
+            : 'An account is already registered on this system. Please sign in instead.';
+        errEl.style.display = 'block';
+        return;
+      }
+
+      if (existingUsers.some((u) => u.username.toLowerCase() === uname)) {
+        errEl.textContent =
+          lang === 'ne' ? 'यो Username पहिले नै बनिसकेको छ।' : 'This username already exists.';
+        errEl.style.display = 'block';
+        return;
+      }
+
+      const matchedKey = await identifyLicenseKey(secretKey);
+      if (!matchedKey) {
+        errEl.textContent =
+          lang === 'ne'
+            ? 'सेक्रेट कि गलत छ! सही Secret Key का लागि Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।'
+            : 'Invalid Secret Key! Please contact Jahagir (+9779800961009) for the valid Secret Key.';
+        errEl.style.display = 'block';
+        return;
+      }
 
       if (!fullName || !uname || pass.length < 4) {
         errEl.textContent =
@@ -417,6 +613,7 @@ export function renderAuthScreen(params: {
         version: 1,
       };
 
+      const license = buildLicenseActivation(matchedKey.plan, nowIso);
       const finalShop: ShopSettings = {
         ...createDefaultShopSettings(),
         id: 'default',
@@ -425,6 +622,7 @@ export function renderAuthScreen(params: {
         ownerName: fullName,
         language: lang,
         setupCompleted: true,
+        ...license,
         updatedAt: nowIso,
         version: 1,
       };
@@ -461,8 +659,8 @@ export function renderAuthScreen(params: {
 
       showToast(
         lang === 'ne'
-          ? 'खाता बन्यो! अब एपभित्र पसलको विवरण सेट गर्नुहोस्।'
-          : 'Account created! Now set up your pharmacy details inside the app.',
+          ? `खाता बन्यो (${matchedKey.label})! अब एपभित्र पसलको विवरण सेट गर्नुहोस्।`
+          : `Account created (${matchedKey.label})! Now set up your pharmacy details inside the app.`,
         'ok'
       );
       onAuthenticated(ownerUser, finalShop);
@@ -470,4 +668,14 @@ export function renderAuthScreen(params: {
   };
 
   paintSetup();
+  // Check local SQLite server quietly to warn if an owner account already exists on this PC
+  fetch('/api/auth/setup-status', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (d && d.ok && d.hasUsers) {
+        serverHasExistingUsers = true;
+        if (setupTab === 'new_shop') paintSetup();
+      }
+    })
+    .catch(() => {});
 }
