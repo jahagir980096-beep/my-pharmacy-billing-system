@@ -22,6 +22,7 @@
     "publishAutoUpdate": true
   },
   "nsis": {
+    "artifactName": "MY-PHARMACY-BILLING-SYSTEM-Setup-${version}.${ext}",
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true
