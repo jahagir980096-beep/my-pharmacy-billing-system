@@ -47,6 +47,20 @@ npm run cap:sync
 
 ### Windows Desktop (.exe via Electron)
 ```bash
-npm install -D electron electron-builder
 npm run desktop:build
+```
+
+### Automatic Windows Updates
+
+The packaged Windows app checks the public GitHub Releases page for a newer version at startup. Updates are downloaded automatically and installed with the app restart.
+
+To publish a public desktop release:
+
+1. Commit and push the final code.
+2. Create and push a semantic version tag, for example `v1.0.1`.
+3. GitHub Actions builds the Windows NSIS and portable installers and publishes them as a public GitHub release.
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
 ```
