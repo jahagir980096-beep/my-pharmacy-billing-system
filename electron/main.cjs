@@ -1,39 +1,196 @@
 const path = require('node:path');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const { execFile, spawn } = require('node:child_process');
+const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { autoUpdater } = require('electron-updater');
 
+const execFileAsync = promisify(execFile);
 let mainWindow = null;
 let httpServer = null;
+let updateStatus = { state: 'idle', version: '' };
+
+function publishUpdateStatus(status) {
+  updateStatus = status;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app-update:status', status);
+  }
+}
 
 function setupAutoUpdater() {
-  if (!app.isPackaged) return;
-
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
+    publishUpdateStatus({ state: 'checking', version: app.getVersion() });
     console.log('[updater] Checking for updates');
   });
   autoUpdater.on('update-available', (info) => {
+    publishUpdateStatus({ state: 'available', version: info.version });
     console.log(`[updater] Update available: ${info.version}`);
   });
   autoUpdater.on('update-not-available', (info) => {
+    publishUpdateStatus({ state: 'current', version: info.version });
     console.log(`[updater] App is current: ${info.version}`);
   });
   autoUpdater.on('download-progress', (progress) => {
+    publishUpdateStatus({
+      state: 'downloading',
+      version: updateStatus.version,
+      percent: Math.round(progress.percent),
+    });
     console.log(`[updater] Downloaded ${Math.round(progress.percent)}%`);
   });
   autoUpdater.on('update-downloaded', (info) => {
+    publishUpdateStatus({ state: 'downloaded', version: info.version });
     console.log(`[updater] Downloaded ${info.version}; installing and restarting`);
     autoUpdater.quitAndInstall(false, true);
   });
   autoUpdater.on('error', (error) => {
+    publishUpdateStatus({ state: 'error', version: app.getVersion(), message: error.message });
     console.error('[updater] Update failed:', error);
   });
 
-  autoUpdater.checkForUpdates().catch((error) => {
-    console.error('[updater] Could not check for updates:', error);
+  if (app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR) {
+    autoUpdater.checkForUpdates().catch((error) => {
+      publishUpdateStatus({ state: 'error', version: app.getVersion(), message: error.message });
+      console.error('[updater] Could not check for updates:', error);
+    });
+  }
+}
+
+async function extractOfflineInstaller(zipPath, destination) {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    '$archive = [System.IO.Compression.ZipFile]::OpenRead($env:PHARMACY_UPDATE_ZIP)',
+    'try {',
+    '  if ($archive.Entries.Count -ne 1) { throw "ZIP must contain exactly one installer file." }',
+    '  $entry = $archive.Entries[0]',
+    '  if ($entry.FullName -notmatch "^[^/\\\\]+\\.exe$" -or $entry.Name -notmatch "^MY PHARMACY BILLING SYSTEM Setup .*\\.exe$") { throw "ZIP must contain the official Pharmacy Setup installer at its root." }',
+    '  if ($entry.Length -le 0 -or $entry.Length -gt 1073741824) { throw "Installer size is invalid." }',
+    '  $target = Join-Path $env:PHARMACY_UPDATE_DIR $entry.Name',
+    '  $sourceStream = $entry.Open()',
+    '  try {',
+    '    $targetStream = [System.IO.File]::Open($target, [System.IO.FileMode]::CreateNew)',
+    '    try { $sourceStream.CopyTo($targetStream) } finally { $targetStream.Dispose() }',
+    '  } finally { $sourceStream.Dispose() }',
+    '  [Console]::Write($target)',
+    '} finally { $archive.Dispose() }',
+  ].join('\n');
+
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+    windowsHide: true,
+    env: { ...process.env, PHARMACY_UPDATE_ZIP: zipPath, PHARMACY_UPDATE_DIR: destination },
+    maxBuffer: 1024 * 1024,
+  });
+  return stdout.trim();
+}
+
+function registerUpdateHandlers() {
+  ipcMain.handle('app-update:info', () => ({
+    version: app.getVersion(),
+    isPackaged: app.isPackaged,
+    isWindows: process.platform === 'win32',
+    supportsOnlineUpdates: app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR,
+    status: updateStatus,
+  }));
+
+  ipcMain.handle('app-update:check', async () => {
+    if (!app.isPackaged) throw new Error('Online updates are only available in the installed desktop app.');
+    if (process.env.PORTABLE_EXECUTABLE_DIR) {
+      throw new Error('Online updates require the installed Windows version. Portable builds can use the official update ZIP.');
+    }
+    const result = await autoUpdater.checkForUpdates();
+    if (result && !result.isUpdateAvailable) {
+      publishUpdateStatus({ state: 'current', version: app.getVersion() });
+    }
+    return { version: result?.updateInfo.version || app.getVersion() };
+  });
+
+  ipcMain.handle('app-update:install-zip', async () => {
+    if (!app.isPackaged || process.platform !== 'win32') {
+      throw new Error('Offline ZIP updates are only available in the installed Windows desktop app.');
+    }
+
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select official Pharmacy update ZIP',
+      properties: ['openFile'],
+      filters: [{ name: 'ZIP update package', extensions: ['zip'] }],
+    });
+    if (canceled || !filePaths[0]) return { installed: false };
+
+    const zipPath = filePaths[0];
+    const zipStat = await fs.stat(zipPath);
+    if (!zipStat.isFile() || zipStat.size > 1073741824) {
+      throw new Error('Update ZIP is not a valid file or is larger than 1 GB.');
+    }
+
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pharmacy-billing-update-'));
+    let installerPath;
+    try {
+      installerPath = await extractOfflineInstaller(zipPath, tempDir);
+    } catch (error) {
+      await fs.rm(tempDir, { recursive: true, force: true });
+      throw new Error(`Could not verify update ZIP: ${error.message}`);
+    }
+
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Install Pharmacy update',
+      message: 'Install the selected Pharmacy update and close the app?',
+      detail: `Installer: ${path.basename(installerPath)}\nOnly install ZIP files obtained from the official public release.`,
+      buttons: ['Cancel', 'Install update'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) {
+      await fs.rm(tempDir, { recursive: true, force: true });
+      return { installed: false };
+    }
+
+    const powershellPath = path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe'
+    );
+    const installScript = [
+      '$ErrorActionPreference = "Stop"',
+      'while (Get-Process -Id ([int]$env:PHARMACY_APP_PID) -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }',
+      'try { Start-Process -FilePath $env:PHARMACY_INSTALLER -Wait } finally { Remove-Item -LiteralPath $env:PHARMACY_UPDATE_DIR -Recurse -Force -ErrorAction SilentlyContinue }',
+    ].join('; ');
+    const installerProcess = spawn(
+      powershellPath,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', installScript],
+      {
+        detached: true,
+        windowsHide: true,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          PHARMACY_APP_PID: String(process.pid),
+          PHARMACY_INSTALLER: installerPath,
+          PHARMACY_UPDATE_DIR: tempDir,
+        },
+      }
+    );
+    try {
+      await new Promise((resolve, reject) => {
+        installerProcess.once('spawn', resolve);
+        installerProcess.once('error', reject);
+      });
+    } catch (error) {
+      await fs.rm(tempDir, { recursive: true, force: true });
+      throw error;
+    }
+    installerProcess.unref();
+    publishUpdateStatus({ state: 'offline-installing', version: app.getVersion() });
+    app.quit();
+    return { installed: true };
   });
 }
 
@@ -74,6 +231,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  registerUpdateHandlers();
   await createWindow();
   setupAutoUpdater();
 });
