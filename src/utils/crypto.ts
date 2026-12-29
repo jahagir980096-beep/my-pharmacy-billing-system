@@ -116,3 +116,75 @@ export async function verifySecret(secret: string, salt: string, expectedHash: s
   }
   return diff === 0;
 }
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(base64, 'base64'));
+  }
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function deriveKeyMaterial(password: string, salt: string): Uint8Array {
+  const enc = new TextEncoder();
+  let key = enc.encode(`${salt}:${password}:MY_PHARMACY_BACKUP_KEY_V1`);
+  for (let i = 0; i < 600; i++) {
+    const combined = new Uint8Array(key.length + salt.length);
+    combined.set(key);
+    combined.set(enc.encode(salt), key.length);
+    key = sha256Bytes(combined);
+  }
+  return key;
+}
+
+function applyKeystream(input: Uint8Array, key: Uint8Array): Uint8Array {
+  const out = new Uint8Array(input.length);
+  const counterBlock = new Uint8Array(key.length + 4);
+  counterBlock.set(key);
+  const counterView = new DataView(counterBlock.buffer);
+
+  let pos = 0;
+  let blockIndex = 0;
+  while (pos < input.length) {
+    counterView.setUint32(key.length, blockIndex, false);
+    const pad = sha256Bytes(counterBlock);
+    const end = Math.min(input.length, pos + pad.length);
+    for (let i = pos; i < end; i++) {
+      out[i] = input[i] ^ pad[i - pos];
+    }
+    pos = end;
+    blockIndex++;
+  }
+  return out;
+}
+
+export function encryptTextWithPassword(plainText: string, password: string, salt: string): string {
+  const key = deriveKeyMaterial(password, salt);
+  const plainBytes = new TextEncoder().encode(plainText);
+  const cipherBytes = applyKeystream(plainBytes, key);
+  return bytesToBase64(cipherBytes);
+}
+
+export function decryptTextWithPassword(cipherBase64: string, password: string, salt: string): string {
+  const key = deriveKeyMaterial(password, salt);
+  const cipherBytes = base64ToBytes(cipherBase64);
+  const plainBytes = applyKeystream(cipherBytes, key);
+  return new TextDecoder('utf-8').decode(plainBytes);
+}
+

@@ -4,7 +4,14 @@
 import { appendAuditLog, db, type StoreName } from '../db/database';
 import type { BackupSnapshot, User } from '../types';
 import { getTodayDualDate } from '../utils/bsCalendar';
-import { generateId } from '../utils/crypto';
+import {
+  decryptTextWithPassword,
+  encryptTextWithPassword,
+  generateId,
+  generateSalt,
+  hashSecret,
+  verifySecret,
+} from '../utils/crypto';
 
 // --- Standard IEEE 802.3 CRC-32 ---
 const CRC_TABLE = new Uint32Array(256);
@@ -318,18 +325,84 @@ export type BackupDatasetKey =
   | 'shopSettings'
   | 'users'
   | 'loginHistory'
-  | 'auditLogs';
+  | 'auditLogs'
+  | 'calculatorHistory'
+  | 'syncDevices'
+  | 'syncHistory';
+
+export const ALL_BACKUP_DATASET_KEYS: BackupDatasetKey[] = [
+  'medicines',
+  'batches',
+  'purchases',
+  'invoices',
+  'customers',
+  'customerPayments',
+  'suppliers',
+  'supplierPayments',
+  'stockAdjustments',
+  'shopSettings',
+  'users',
+  'loginHistory',
+  'auditLogs',
+  'calculatorHistory',
+  'syncDevices',
+  'syncHistory',
+];
+
+export interface BackupProtectionMeta {
+  backupName: string;
+  protected: boolean;
+  salt: string;
+  passwordHash: string;
+  createdByUser?: string;
+  createdAt: string;
+}
 
 export interface FullBackupPayload {
   schemaVersion: number;
   appName: string;
+  backupName?: string;
   exportedAt: string;
   dateBs: string;
   dateAd: string;
   datasets: Record<BackupDatasetKey, unknown[]>;
 }
 
-export async function collectFullBackupData(): Promise<FullBackupPayload> {
+export interface EncryptedBackupEnvelope {
+  schemaVersion: number;
+  appName: string;
+  format: 'encrypted-backup-v1';
+  backupName: string;
+  exportedAt: string;
+  dateBs: string;
+  dateAd: string;
+  counts: Record<string, number>;
+  protection: BackupProtectionMeta;
+  encryptedPayload: string;
+}
+
+export interface InspectedBackupFile {
+  filename: string;
+  backupName: string;
+  dateBs: string;
+  dateAd: string;
+  exportedAt: string;
+  counts: Record<string, number>;
+  isProtected: boolean;
+  payload: FullBackupPayload | null;
+  envelope?: EncryptedBackupEnvelope;
+}
+
+function sanitizeFilenamePart(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  return cleaned || 'Backup';
+}
+
+export async function collectFullBackupData(backupName?: string): Promise<FullBackupPayload> {
   const today = getTodayDualDate();
   const [
     medicines,
@@ -345,6 +418,9 @@ export async function collectFullBackupData(): Promise<FullBackupPayload> {
     users,
     loginHistory,
     auditLogs,
+    calculatorHistory,
+    syncDevices,
+    syncHistory,
   ] = await Promise.all([
     db.getAll('medicines'),
     db.getAll('batches'),
@@ -359,11 +435,15 @@ export async function collectFullBackupData(): Promise<FullBackupPayload> {
     db.getAll('users'),
     db.getAll('loginHistory'),
     db.getAll('auditLogs'),
+    db.getAll('calculatorHistory'),
+    db.getAll('syncDevices'),
+    db.getAll('syncHistory'),
   ]);
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     appName: 'MY PHARMACY BILLING SYSTEM',
+    backupName: backupName?.trim() || undefined,
     exportedAt: new Date().toISOString(),
     dateBs: today.bs,
     dateAd: today.ad,
@@ -381,7 +461,52 @@ export async function collectFullBackupData(): Promise<FullBackupPayload> {
       users,
       loginHistory,
       auditLogs,
+      calculatorHistory,
+      syncDevices,
+      syncHistory,
     },
+  };
+}
+
+function buildDatasetCounts(payload: FullBackupPayload): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(payload.datasets).map(([k, arr]) => [k, Array.isArray(arr) ? arr.length : 0])
+  );
+}
+
+async function wrapEncryptedEnvelope(params: {
+  payload: FullBackupPayload;
+  backupName: string;
+  password: string;
+  createdByUser?: string;
+}): Promise<EncryptedBackupEnvelope> {
+  const cleanName = params.backupName.trim();
+  if (!cleanName) throw new Error('Backup name is required');
+  if (!params.password || params.password.length < 4) {
+    throw new Error('Backup password must be at least 4 characters');
+  }
+  const salt = generateSalt();
+  const passwordHash = await hashSecret(params.password, salt);
+  const plainJson = JSON.stringify({ ...params.payload, backupName: cleanName });
+  const encryptedPayload = encryptTextWithPassword(plainJson, params.password, salt);
+  return {
+    schemaVersion: 2,
+    appName: params.payload.appName,
+    format: 'encrypted-backup-v1',
+    backupName: cleanName,
+    exportedAt: params.payload.exportedAt,
+    dateBs: params.payload.dateBs,
+    dateAd: params.payload.dateAd,
+    counts: buildDatasetCounts(params.payload),
+    protection: {
+      backupName: cleanName,
+      protected: true,
+      salt,
+      passwordHash,
+      createdByUser: params.createdByUser,
+      createdAt: params.payload.exportedAt,
+    },
+    encryptedPayload,
   };
 }
 
@@ -419,35 +544,141 @@ export function recordsToSheet(name: string, rows: unknown[]): ExcelSheetData {
   return { name, headers: keys, rows: matrix };
 }
 
-export async function exportBackupJson(user: Pick<User, 'id' | 'fullName' | 'role'>): Promise<string> {
-  const data = await collectFullBackupData();
-  const filename = `MyPharmacy_Backup_${data.dateAd}.json`;
-  triggerFileDownload(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), filename);
+export async function exportBackupJson(
+  user: Pick<User, 'id' | 'fullName' | 'role'>,
+  options?: { backupName?: string; password?: string }
+): Promise<string> {
+  const cleanName = options?.backupName?.trim() || '';
+  const data = await collectFullBackupData(cleanName);
+  const hasPassword = Boolean(options?.password);
+  const fileTag = cleanName ? `${sanitizeFilenamePart(cleanName)}_` : '';
+  const filename = `MyPharmacy_${fileTag}${data.dateAd}.json`;
+
+  let serialized: string;
+  if (hasPassword) {
+    const env = await wrapEncryptedEnvelope({
+      payload: data,
+      backupName: cleanName || `Backup_${data.dateAd}`,
+      password: options!.password!,
+      createdByUser: user.fullName,
+    });
+    serialized = JSON.stringify(env, null, 2);
+  } else {
+    serialized = JSON.stringify(data, null, 2);
+  }
+
+  triggerFileDownload(new Blob([serialized], { type: 'application/json' }), filename);
+  await db.put('backupSnapshots', {
+    id: generateId('snap'),
+    label: cleanName ? `${cleanName}${hasPassword ? ' (🔒)' : ''}` : filename,
+    reason: 'manual',
+    createdAt: data.exportedAt,
+    dateBs: data.dateBs,
+    sizeBytes: serialized.length,
+    dataJson: serialized,
+  });
   await appendAuditLog({
     entityType: 'backup',
     entityId: filename,
-    action: 'BACKUP_JSON',
-    summary: `Exported JSON backup (${filename})`,
+    action: hasPassword ? 'BACKUP_JSON_PROTECTED' : 'BACKUP_JSON',
+    summary: `Exported JSON backup "${cleanName || filename}"${hasPassword ? ' (password-protected)' : ''}`,
     user,
   });
   return filename;
 }
 
-export async function exportBackupExcel(user: Pick<User, 'id' | 'fullName' | 'role'>): Promise<string> {
-  const data = await collectFullBackupData();
-  const bytes = buildXlsxBytes([
+function xmlUnescape(val: string): string {
+  return val
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+const EXCEL_CELL_CHUNK = 25000;
+const REALTIME_BACKUP_LS_KEY = 'my_pharmacy_realtime_backup_v1';
+const REALTIME_BACKUP_ENABLED_KEY = 'my_pharmacy_realtime_backup_enabled';
+const REALTIME_SNAPSHOT_ID = 'realtime_auto_latest';
+
+export function buildFullBackupExcelBytes(data: FullBackupPayload): Uint8Array {
+  const jsonText = JSON.stringify(data);
+  const chunks: (string | number)[][] = [];
+  for (let i = 0; i < jsonText.length; i += EXCEL_CELL_CHUNK) {
+    chunks.push([Math.floor(i / EXCEL_CELL_CHUNK) + 1, jsonText.slice(i, i + EXCEL_CELL_CHUNK)]);
+  }
+  if (chunks.length === 0) chunks.push([1, '{}']);
+
+  return buildXlsxBytes([
     recordsToSheet('Medicines', data.datasets.medicines),
     recordsToSheet('Stock_Batches', data.datasets.batches),
     recordsToSheet('Sales_Invoices', data.datasets.invoices),
     recordsToSheet('Purchases', data.datasets.purchases),
     recordsToSheet('Customers', data.datasets.customers),
+    recordsToSheet('Customer_Payments', data.datasets.customerPayments),
     recordsToSheet('Suppliers', data.datasets.suppliers),
+    recordsToSheet('Supplier_Payments', data.datasets.supplierPayments),
     recordsToSheet('Stock_Adjustments', data.datasets.stockAdjustments),
     recordsToSheet('Shop_Settings', data.datasets.shopSettings),
     recordsToSheet('Users', data.datasets.users),
+    recordsToSheet('Login_History', data.datasets.loginHistory),
     recordsToSheet('Audit_History', data.datasets.auditLogs),
+    {
+      name: '_FullBackupData',
+      headers: ['Chunk', 'PayloadJson'],
+      rows: chunks,
+    },
   ]);
-  const filename = `MyPharmacy_Backup_${data.dateAd}.xlsx`;
+}
+
+function extractPayloadFromXlsxFiles(files: Record<string, string>): FullBackupPayload | null {
+  const wbXml = files['xl/workbook.xml'];
+  if (!wbXml) return null;
+  const sheetMatch = wbXml.match(/<sheet[^>]*name="_FullBackupData"[^>]*r:id="([^"]+)"/i);
+  if (!sheetMatch) return null;
+  const relId = sheetMatch[1];
+  const relsXml = files['xl/_rels/workbook.xml.rels'] || '';
+  const relRegex = new RegExp(`Id="${relId}"[^>]*Target="([^"]+)"`, 'i');
+  const relMatch = relsXml.match(relRegex);
+  const rawTarget = relMatch?.[1] || '';
+  if (!rawTarget) return null;
+  const normalizedTarget = rawTarget.replace(/^\/+/, '');
+  const sheetPath = normalizedTarget.startsWith('xl/') ? normalizedTarget : `xl/${normalizedTarget}`;
+  const sheetXml = files[sheetPath];
+  if (!sheetXml) return null;
+
+  // Read column B cells from row 2+ (row 1 is header)
+  const cellMatches = Array.from(sheetXml.matchAll(/<c r="B(\d+)"[^>]*><is><t>([\s\S]*?)<\/t><\/is><\/c>/g));
+  const dataChunks = cellMatches
+    .map((m) => ({ row: Number(m[1]), text: xmlUnescape(m[2]) }))
+    .filter((x) => x.row >= 2)
+    .sort((a, b) => a.row - b.row);
+
+  if (!dataChunks.length) return null;
+  const combined = dataChunks.map((c) => c.text).join('');
+  const parsed = JSON.parse(combined) as FullBackupPayload;
+  if (!parsed || !parsed.datasets) return null;
+  return normalizePayloadDatasets(parsed);
+}
+
+export async function exportBackupExcel(
+  user: Pick<User, 'id' | 'fullName' | 'role'>,
+  options?: { backupName?: string }
+): Promise<string> {
+  const cleanName = options?.backupName?.trim() || '';
+  const data = await collectFullBackupData(cleanName);
+  const bytes = buildFullBackupExcelBytes(data);
+  const fileTag = cleanName ? `${sanitizeFilenamePart(cleanName)}_` : '';
+  const filename = `MyPharmacy_${fileTag}${data.dateAd}.xlsx`;
   triggerFileDownload(
     new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     filename
@@ -456,21 +687,87 @@ export async function exportBackupExcel(user: Pick<User, 'id' | 'fullName' | 'ro
     entityType: 'backup',
     entityId: filename,
     action: 'BACKUP_EXCEL',
-    summary: `Exported Excel (.xlsx) backup (${filename})`,
+    summary: `Exported restorable Excel (.xlsx) backup (${filename})`,
     user,
   });
   return filename;
 }
 
-export async function buildBackupZipBytes(): Promise<{ bytes: Uint8Array; filename: string; payload: FullBackupPayload }> {
-  const payload = await collectFullBackupData();
+export async function exportBackupBothExcelAndJson(
+  user: Pick<User, 'id' | 'fullName' | 'role'>,
+  options?: { backupName?: string; password?: string }
+): Promise<{ jsonFile: string; excelFile: string }> {
+  const cleanName = options?.backupName?.trim() || '';
+  const jsonFile = await exportBackupJson(user, {
+    backupName: cleanName,
+    password: options?.password || undefined,
+  });
+  const excelFile = await exportBackupExcel(user, { backupName: cleanName });
+  void saveRealtimeAutoBackup('manual_dual');
+  return { jsonFile, excelFile };
+}
+
+export async function buildBackupZipBytes(options?: {
+  backupName?: string;
+  password?: string;
+  createdByUser?: string;
+}): Promise<{
+  bytes: Uint8Array;
+  filename: string;
+  payload: FullBackupPayload;
+  snapshotJson: string;
+  isProtected: boolean;
+  backupName: string;
+}> {
+  const cleanName = options?.backupName?.trim() || '';
+  const payload = await collectFullBackupData(cleanName);
+  const counts = buildDatasetCounts(payload);
+  const fileTag = cleanName ? `${sanitizeFilenamePart(cleanName)}_` : 'FullBackup_';
+  const filename = `MyPharmacy_${fileTag}${payload.dateAd}.zip`;
+
+  if (options?.password) {
+    const finalName = cleanName || `Backup_${payload.dateAd}`;
+    const env = await wrapEncryptedEnvelope({
+      payload,
+      backupName: finalName,
+      password: options.password,
+      createdByUser: options.createdByUser,
+    });
+    const manifest = {
+      schemaVersion: env.schemaVersion,
+      appName: env.appName,
+      format: env.format,
+      backupName: finalName,
+      exportedAt: env.exportedAt,
+      dateBs: env.dateBs,
+      dateAd: env.dateAd,
+      counts,
+      protection: env.protection,
+    };
+    const bytes = createZipArchive([
+      { name: 'manifest.json', content: JSON.stringify(manifest, null, 2) },
+      { name: 'encrypted_backup.bin', content: env.encryptedPayload },
+    ]);
+    return {
+      bytes,
+      filename,
+      payload,
+      snapshotJson: JSON.stringify(env),
+      isProtected: true,
+      backupName: finalName,
+    };
+  }
+
+  const finalName = cleanName || `FullBackup_${payload.dateAd}`;
   const manifest = {
     schemaVersion: payload.schemaVersion,
     appName: payload.appName,
+    backupName: finalName,
     exportedAt: payload.exportedAt,
     dateBs: payload.dateBs,
     dateAd: payload.dateAd,
-    counts: Object.fromEntries(Object.entries(payload.datasets).map(([k, arr]) => [k, arr.length])),
+    counts,
+    protection: { protected: false, backupName: finalName },
   };
 
   const bytes = createZipArchive([
@@ -488,47 +785,143 @@ export async function buildBackupZipBytes(): Promise<{ bytes: Uint8Array; filena
     { name: 'users.json', content: JSON.stringify(payload.datasets.users, null, 2) },
     { name: 'login_history.json', content: JSON.stringify(payload.datasets.loginHistory, null, 2) },
     { name: 'audit_history.json', content: JSON.stringify(payload.datasets.auditLogs, null, 2) },
+    { name: 'calculator_history.json', content: JSON.stringify(payload.datasets.calculatorHistory, null, 2) },
+    { name: 'sync_devices.json', content: JSON.stringify(payload.datasets.syncDevices, null, 2) },
+    { name: 'sync_history.json', content: JSON.stringify(payload.datasets.syncHistory, null, 2) },
     { name: 'database_backup.json', content: JSON.stringify(payload, null, 2) },
   ]);
 
-  return { bytes, filename: `MyPharmacy_FullBackup_${payload.dateAd}.zip`, payload };
+  return {
+    bytes,
+    filename,
+    payload,
+    snapshotJson: JSON.stringify(payload),
+    isProtected: false,
+    backupName: finalName,
+  };
 }
 
-export async function exportBackupZip(user: Pick<User, 'id' | 'fullName' | 'role'>): Promise<string> {
-  const { bytes, filename, payload } = await buildBackupZipBytes();
+export async function exportBackupZip(
+  user: Pick<User, 'id' | 'fullName' | 'role'>,
+  options?: { backupName?: string; password?: string }
+): Promise<string> {
+  const { bytes, filename, payload, snapshotJson, isProtected, backupName } = await buildBackupZipBytes({
+    backupName: options?.backupName,
+    password: options?.password,
+    createdByUser: user.fullName,
+  });
   triggerFileDownload(new Blob([bytes], { type: 'application/zip' }), filename);
 
   const snapshot: BackupSnapshot = {
     id: generateId('snap'),
-    label: filename,
+    label: `${backupName}${isProtected ? ' (🔒)' : ''}`,
     reason: 'manual',
     createdAt: payload.exportedAt,
     dateBs: payload.dateBs,
     sizeBytes: bytes.length,
-    dataJson: JSON.stringify(payload),
+    dataJson: snapshotJson,
   };
   await db.put('backupSnapshots', snapshot);
   await appendAuditLog({
     entityType: 'backup',
     entityId: filename,
-    action: 'BACKUP_ZIP',
-    summary: `Exported complete ZIP backup (${filename}, ${bytes.length} bytes)`,
+    action: isProtected ? 'BACKUP_ZIP_PROTECTED' : 'BACKUP_ZIP',
+    summary: `Exported ZIP backup "${backupName}" (${filename}, ${bytes.length} bytes)${isProtected ? ' [password-protected]' : ''}`,
     user,
   });
   return filename;
 }
 
-export async function parseBackupBytes(filename: string, bytes: Uint8Array): Promise<FullBackupPayload> {
-  if (filename.toLowerCase().endsWith('.zip')) {
+function isEncryptedEnvelope(obj: unknown): obj is EncryptedBackupEnvelope {
+  if (!obj || typeof obj !== 'object') return false;
+  const e = obj as Record<string, unknown>;
+  return (
+    e.format === 'encrypted-backup-v1' &&
+    typeof e.encryptedPayload === 'string' &&
+    Boolean(e.protection && typeof e.protection === 'object')
+  );
+}
+
+function normalizePayloadDatasets(raw: FullBackupPayload): FullBackupPayload {
+  const ds = raw.datasets || ({} as Record<BackupDatasetKey, unknown[]>);
+  const normalized = {} as Record<BackupDatasetKey, unknown[]>;
+  for (const key of ALL_BACKUP_DATASET_KEYS) {
+    normalized[key] = Array.isArray(ds[key]) ? ds[key] : [];
+  }
+  return {
+    ...raw,
+    datasets: normalized,
+  };
+}
+
+export async function inspectBackupBytes(filename: string, bytes: Uint8Array): Promise<InspectedBackupFile> {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.xlsx')) {
     const files = await extractZipArchive(bytes);
-    if (files['database_backup.json']) {
-      return JSON.parse(files['database_backup.json']) as FullBackupPayload;
+    const extracted = extractPayloadFromXlsxFiles(files);
+    if (!extracted) {
+      throw new Error(
+        'This Excel file does not contain a restorable pharmacy backup sheet (_FullBackupData). Please use an Excel backup exported from this app.'
+      );
     }
+    return {
+      filename,
+      backupName: extracted.backupName || filename,
+      dateBs: extracted.dateBs,
+      dateAd: extracted.dateAd,
+      exportedAt: extracted.exportedAt,
+      counts: buildDatasetCounts(extracted),
+      isProtected: false,
+      payload: extracted,
+    };
+  }
+
+  if (lower.endsWith('.zip')) {
+    const files = await extractZipArchive(bytes);
+    if (files['manifest.json'] && files['encrypted_backup.bin']) {
+      const manifest = JSON.parse(files['manifest.json']) as Omit<EncryptedBackupEnvelope, 'encryptedPayload'>;
+      const env: EncryptedBackupEnvelope = {
+        ...manifest,
+        format: 'encrypted-backup-v1',
+        encryptedPayload: files['encrypted_backup.bin'],
+      };
+      if (!isEncryptedEnvelope(env)) {
+        throw new Error('Invalid encrypted backup archive.');
+      }
+      return {
+        filename,
+        backupName: env.backupName || env.protection.backupName || filename,
+        dateBs: env.dateBs || '',
+        dateAd: env.dateAd || '',
+        exportedAt: env.exportedAt || '',
+        counts: env.counts || {},
+        isProtected: true,
+        payload: null,
+        envelope: env,
+      };
+    }
+
+    if (files['database_backup.json']) {
+      const raw = normalizePayloadDatasets(JSON.parse(files['database_backup.json']) as FullBackupPayload);
+      const manifest = files['manifest.json'] ? (JSON.parse(files['manifest.json']) as { backupName?: string }) : {};
+      return {
+        filename,
+        backupName: raw.backupName || manifest.backupName || filename,
+        dateBs: raw.dateBs,
+        dateAd: raw.dateAd,
+        exportedAt: raw.exportedAt,
+        counts: buildDatasetCounts(raw),
+        isProtected: false,
+        payload: raw,
+      };
+    }
+
     const read = (k: string) => (files[k] ? JSON.parse(files[k]) : []);
     const today = getTodayDualDate();
-    return {
-      schemaVersion: 1,
+    const raw = normalizePayloadDatasets({
+      schemaVersion: 2,
       appName: 'MY PHARMACY BILLING SYSTEM',
+      backupName: filename,
       exportedAt: new Date().toISOString(),
       dateBs: today.bs,
       dateAd: today.ad,
@@ -546,35 +939,115 @@ export async function parseBackupBytes(filename: string, bytes: Uint8Array): Pro
         users: read('users.json'),
         loginHistory: read('login_history.json'),
         auditLogs: read('audit_history.json'),
+        calculatorHistory: read('calculator_history.json'),
+        syncDevices: read('sync_devices.json'),
+        syncHistory: read('sync_history.json'),
       },
+    });
+    return {
+      filename,
+      backupName: raw.backupName || filename,
+      dateBs: raw.dateBs,
+      dateAd: raw.dateAd,
+      exportedAt: raw.exportedAt,
+      counts: buildDatasetCounts(raw),
+      isProtected: false,
+      payload: raw,
     };
   }
+
   const text = new TextDecoder('utf-8').decode(bytes);
-  const parsed = JSON.parse(text) as FullBackupPayload;
-  if (!parsed || !parsed.datasets) throw new Error('Invalid backup JSON format');
-  return parsed;
+  const parsed = JSON.parse(text) as unknown;
+  if (isEncryptedEnvelope(parsed)) {
+    return {
+      filename,
+      backupName: parsed.backupName || parsed.protection.backupName || filename,
+      dateBs: parsed.dateBs || '',
+      dateAd: parsed.dateAd || '',
+      exportedAt: parsed.exportedAt || '',
+      counts: parsed.counts || {},
+      isProtected: true,
+      payload: null,
+      envelope: parsed,
+    };
+  }
+
+  const raw = parsed as FullBackupPayload;
+  if (!raw || !raw.datasets) throw new Error('Invalid backup JSON format');
+  const normalized = normalizePayloadDatasets(raw);
+  return {
+    filename,
+    backupName: normalized.backupName || filename,
+    dateBs: normalized.dateBs,
+    dateAd: normalized.dateAd,
+    exportedAt: normalized.exportedAt,
+    counts: buildDatasetCounts(normalized),
+    isProtected: false,
+    payload: normalized,
+  };
+}
+
+export async function unlockBackupFile(inspected: InspectedBackupFile, password: string): Promise<FullBackupPayload> {
+  if (!inspected.isProtected) {
+    if (!inspected.payload) throw new Error('Backup payload missing.');
+    return inspected.payload;
+  }
+  const env = inspected.envelope;
+  if (!env) throw new Error('Encrypted backup metadata missing.');
+  const cleanPass = password || '';
+  if (!cleanPass) throw new Error('Please enter the backup password.');
+  const ok = await verifySecret(cleanPass, env.protection.salt, env.protection.passwordHash);
+  if (!ok) {
+    throw new Error('Invalid backup password. Please check and try again.');
+  }
+  let plainJson: string;
+  try {
+    plainJson = decryptTextWithPassword(env.encryptedPayload, cleanPass, env.protection.salt);
+    const parsed = JSON.parse(plainJson) as FullBackupPayload;
+    if (!parsed || !parsed.datasets) throw new Error('Malformed decrypted payload');
+    return normalizePayloadDatasets(parsed);
+  } catch {
+    throw new Error('Could not decrypt backup file. Password or file may be corrupted.');
+  }
+}
+
+export async function parseBackupBytes(
+  filename: string,
+  bytes: Uint8Array,
+  password?: string
+): Promise<FullBackupPayload> {
+  const inspected = await inspectBackupBytes(filename, bytes);
+  if (inspected.isProtected) {
+    return unlockBackupFile(inspected, password || '');
+  }
+  return inspected.payload!;
 }
 
 export async function restoreSelectedDatasets(params: {
   payload: FullBackupPayload;
   selectedKeys: BackupDatasetKey[];
   user: Pick<User, 'id' | 'fullName' | 'role'>;
+  skipPreBackup?: boolean;
 }): Promise<{ preRestoreSnapshotId: string; restoredCounts: Record<string, number> }> {
   if (!params.selectedKeys.length) throw new Error('Select at least one dataset to restore');
 
-  // Mandatory automatic pre-restore safety backup
-  const preBackup = await collectFullBackupData();
-  const preJson = JSON.stringify(preBackup);
-  const preSnapshot: BackupSnapshot = {
-    id: generateId('pre_restore'),
-    label: `Auto Pre-Restore Backup (${preBackup.dateAd})`,
-    reason: 'pre_restore',
-    createdAt: new Date().toISOString(),
-    dateBs: preBackup.dateBs,
-    sizeBytes: preJson.length,
-    dataJson: preJson,
-  };
-  await db.put('backupSnapshots', preSnapshot);
+  let preRestoreSnapshotId = 'initial_restore';
+  if (!params.skipPreBackup) {
+    // Mandatory automatic pre-restore safety backup
+    const preBackup = await collectFullBackupData();
+    const preJson = JSON.stringify(preBackup);
+    const preSnapshot: BackupSnapshot = {
+      id: generateId('pre_restore'),
+      label: `Auto Pre-Restore Backup (${preBackup.dateAd})`,
+      reason: 'pre_restore',
+      createdAt: new Date().toISOString(),
+      dateBs: preBackup.dateBs,
+      sizeBytes: preJson.length,
+      dataJson: preJson,
+    };
+    await db.put('backupSnapshots', preSnapshot);
+    preRestoreSnapshotId = preSnapshot.id;
+  }
 
   const restoredCounts: Record<string, number> = {};
   for (const key of params.selectedKeys) {
@@ -592,12 +1065,311 @@ export async function restoreSelectedDatasets(params: {
 
   await appendAuditLog({
     entityType: 'backup',
-    entityId: preSnapshot.id,
+    entityId: preRestoreSnapshotId,
     action: 'RESTORE_BACKUP',
-    summary: `Restored [${params.selectedKeys.join(', ')}] (Auto pre-restore backup: ${preSnapshot.id})`,
+    summary: `Restored "${params.payload.backupName || 'Backup'}" [${params.selectedKeys.join(', ')}] (Safety snapshot: ${preRestoreSnapshotId})`,
     afterData: restoredCounts,
     user: params.user,
   });
 
-  return { preRestoreSnapshotId: preSnapshot.id, restoredCounts };
+  return { preRestoreSnapshotId, restoredCounts };
 }
+
+// --- Real-Time Dual Backup (Excel + JSON) & Auto-Restore on App Open ---
+export interface RealtimeBackupStatus {
+  enabled: boolean;
+  hasLocalSnapshot: boolean;
+  hasServerBackup: boolean;
+  hasServerExcel: boolean;
+  lastSavedAt: string | null;
+  dateBs: string;
+  dateAd: string;
+  counts: Record<string, number>;
+}
+
+function payloadHasMeaningfulData(p: FullBackupPayload | null | undefined): boolean {
+  if (!p || !p.datasets) return false;
+  const ds = p.datasets;
+  return (
+    (Array.isArray(ds.users) && ds.users.length > 0) ||
+    (Array.isArray(ds.medicines) && ds.medicines.length > 0) ||
+    (Array.isArray(ds.invoices) && ds.invoices.length > 0) ||
+    (Array.isArray(ds.purchases) && ds.purchases.length > 0)
+  );
+}
+
+export function isRealtimeAutoBackupEnabled(): boolean {
+  try {
+    return localStorage.getItem(REALTIME_BACKUP_ENABLED_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setRealtimeAutoBackupEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(REALTIME_BACKUP_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
+let realtimeInFlight = false;
+let realtimeDirty = false;
+let lastCachedBackupJson: string | null = null;
+let hasPendingCloseBackup = false;
+
+export async function saveRealtimeAutoBackup(reason = 'auto'): Promise<boolean> {
+  if (!isRealtimeAutoBackupEnabled() && reason === 'auto') return false;
+  if (realtimeInFlight) {
+    realtimeDirty = true;
+    return false;
+  }
+  realtimeInFlight = true;
+  try {
+    const payload = await collectFullBackupData(reason === 'close' ? 'Close_Auto_Backup' : 'Auto_Realtime_Backup');
+    if (!payloadHasMeaningfulData(payload)) {
+      return false;
+    }
+
+    const serialized = JSON.stringify(payload);
+    lastCachedBackupJson = serialized;
+    hasPendingCloseBackup = false;
+    try {
+      localStorage.setItem(REALTIME_BACKUP_LS_KEY, serialized);
+    } catch {
+      // localStorage quota exceeded — server & IndexedDB snapshot still persist it
+    }
+
+    await db.put('backupSnapshots', {
+      id: REALTIME_SNAPSHOT_ID,
+      label: reason === 'close' ? 'Auto Backup on Close (JSON + Excel)' : 'Auto Real-Time Backup (JSON + Excel)',
+      reason: 'auto',
+      createdAt: payload.exportedAt,
+      dateBs: payload.dateBs,
+      sizeBytes: serialized.length,
+      dataJson: serialized,
+    });
+
+    if (typeof fetch !== 'undefined' && typeof window !== 'undefined') {
+      try {
+        const xlsxBytes = buildFullBackupExcelBytes(payload);
+        const excelBase64 = uint8ToBase64(xlsxBytes);
+        await fetch('/api/backup/realtime', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            label: payload.backupName,
+            payload,
+            excelBase64,
+          }),
+          keepalive: serialized.length < 60000,
+        });
+      } catch {
+        // Offline or standalone mode — localStorage + IndexedDB snapshot succeeded
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    realtimeInFlight = false;
+    if (realtimeDirty) {
+      realtimeDirty = false;
+      scheduleRealtimeAutoBackup(1500);
+    }
+  }
+}
+
+export function scheduleRealtimeAutoBackup(delayMs = 300): void {
+  if (!isRealtimeAutoBackupEnabled()) return;
+  hasPendingCloseBackup = true;
+  if (realtimeTimer) clearTimeout(realtimeTimer);
+  realtimeTimer = setTimeout(() => {
+    realtimeTimer = null;
+    void saveRealtimeAutoBackup('auto');
+  }, delayMs);
+}
+
+export function hasPendingBackupSave(): boolean {
+  return hasPendingCloseBackup || realtimeInFlight;
+}
+
+export async function flushRealtimeAutoBackup(reason = 'close'): Promise<boolean> {
+  if (realtimeTimer) {
+    clearTimeout(realtimeTimer);
+    realtimeTimer = null;
+  }
+  return saveRealtimeAutoBackup(reason);
+}
+
+export function flushRealtimeBackupOnClose(): boolean {
+  if (!isRealtimeAutoBackupEnabled()) return false;
+  const shouldGuardClose = hasPendingCloseBackup || realtimeInFlight;
+  if (lastCachedBackupJson) {
+    try {
+      localStorage.setItem(REALTIME_BACKUP_LS_KEY, lastCachedBackupJson);
+    } catch {
+      // ignore storage errors
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      try {
+        const beaconBody = `{"label":"Close_Auto_Backup","payload":${lastCachedBackupJson}}`;
+        navigator.sendBeacon('/api/backup/realtime', new Blob([beaconBody], { type: 'application/json' }));
+      } catch {
+        // ignore beacon error
+      }
+    }
+  }
+  if (hasPendingCloseBackup || !lastCachedBackupJson) {
+    void flushRealtimeAutoBackup('close');
+  }
+  return shouldGuardClose;
+}
+
+export async function getRealtimeBackupStatus(): Promise<RealtimeBackupStatus> {
+  const status: RealtimeBackupStatus = {
+    enabled: isRealtimeAutoBackupEnabled(),
+    hasLocalSnapshot: false,
+    hasServerBackup: false,
+    hasServerExcel: false,
+    lastSavedAt: null,
+    dateBs: '',
+    dateAd: '',
+    counts: {},
+  };
+
+  try {
+    const lsRaw = localStorage.getItem(REALTIME_BACKUP_LS_KEY);
+    if (lsRaw) {
+      const p = JSON.parse(lsRaw) as FullBackupPayload;
+      if (payloadHasMeaningfulData(p)) {
+        status.hasLocalSnapshot = true;
+        status.lastSavedAt = p.exportedAt || null;
+        status.dateBs = p.dateBs || '';
+        status.dateAd = p.dateAd || '';
+        status.counts = buildDatasetCounts(p);
+      }
+    }
+  } catch {
+    // ignore corrupt LS
+  }
+
+  try {
+    if (typeof fetch !== 'undefined') {
+      const res = await fetch('/api/backup/realtime?metaOnly=1', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          exists?: boolean;
+          meta?: {
+            updatedAt?: string;
+            dateBs?: string;
+            dateAd?: string;
+            counts?: Record<string, number>;
+            hasXlsx?: boolean;
+          };
+        };
+        if (data.exists && data.meta) {
+          status.hasServerBackup = true;
+          status.hasServerExcel = Boolean(data.meta.hasXlsx);
+          const srvTime = data.meta.updatedAt || '';
+          if (!status.lastSavedAt || srvTime > status.lastSavedAt) {
+            status.lastSavedAt = srvTime || status.lastSavedAt;
+            status.dateBs = data.meta.dateBs || status.dateBs;
+            status.dateAd = data.meta.dateAd || status.dateAd;
+            status.counts = data.meta.counts || status.counts;
+          }
+        }
+      }
+    }
+  } catch {
+    // offline
+  }
+
+  return status;
+}
+
+export async function tryAutoRestoreOnAppOpen(): Promise<{
+  restored: boolean;
+  source?: 'server' | 'localStorage' | 'snapshot';
+  dateBs?: string;
+  dateAd?: string;
+  counts?: Record<string, number>;
+}> {
+  if (!isRealtimeAutoBackupEnabled()) return { restored: false };
+
+  const [existingUsers, existingSettings] = await Promise.all([
+    db.getAll('users'),
+    db.get('shopSettings', 'default'),
+  ]);
+  // Never overwrite an already populated database on startup
+  if (existingUsers.length > 0 && existingSettings?.setupCompleted) {
+    return { restored: false };
+  }
+
+  const candidates: Array<{ source: 'server' | 'localStorage' | 'snapshot'; payload: FullBackupPayload }> = [];
+
+  // 1. Server real-time backup file (data/backups/latest-backup.json)
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/backup/realtime', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { exists?: boolean; payload?: FullBackupPayload | null };
+        if (data.exists && data.payload && payloadHasMeaningfulData(data.payload)) {
+          candidates.push({ source: 'server', payload: normalizePayloadDatasets(data.payload) });
+        }
+      }
+    } catch {
+      // Offline — continue checking local backups
+    }
+  }
+
+  // 2. Browser localStorage real-time backup
+  try {
+    const lsRaw = localStorage.getItem(REALTIME_BACKUP_LS_KEY);
+    if (lsRaw) {
+      const parsed = JSON.parse(lsRaw) as FullBackupPayload;
+      if (payloadHasMeaningfulData(parsed)) {
+        candidates.push({ source: 'localStorage', payload: normalizePayloadDatasets(parsed) });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 3. IndexedDB rolling snapshot
+  try {
+    const snap = await db.get('backupSnapshots', REALTIME_SNAPSHOT_ID);
+    if (snap?.dataJson) {
+      const parsed = JSON.parse(snap.dataJson) as FullBackupPayload;
+      if (payloadHasMeaningfulData(parsed)) {
+        candidates.push({ source: 'snapshot', payload: normalizePayloadDatasets(parsed) });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  if (candidates.length === 0) return { restored: false };
+
+  candidates.sort((a, b) => (b.payload.exportedAt || '').localeCompare(a.payload.exportedAt || ''));
+  const best = candidates[0];
+
+  const { restoredCounts } = await restoreSelectedDatasets({
+    payload: best.payload,
+    selectedKeys: ALL_BACKUP_DATASET_KEYS,
+    skipPreBackup: true,
+    user: { id: 'auto_restore', fullName: 'Auto Restore on Open', role: 'owner' },
+  });
+
+  return {
+    restored: true,
+    source: best.source,
+    dateBs: best.payload.dateBs,
+    dateAd: best.payload.dateAd,
+    counts: restoredCounts,
+  };
+}
+
+

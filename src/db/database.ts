@@ -146,13 +146,17 @@ class PharmacyDatabase {
   async put<K extends StoreName>(store: K, record: StoreTypeMap[K]): Promise<void> {
     if (this.useMemory) {
       this.memStores.get(store)!.set((record as { id: string }).id, structuredClone(record));
+      this.emitChange(store);
       return;
     }
     const idb = await this.openIDB();
     return new Promise((resolve, reject) => {
       const tx = idb.transaction(store, 'readwrite');
       tx.objectStore(store).put(record);
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        this.emitChange(store);
+        resolve();
+      };
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
@@ -163,6 +167,7 @@ class PharmacyDatabase {
     if (this.useMemory) {
       const map = this.memStores.get(store)!;
       for (const r of records) map.set((r as { id: string }).id, structuredClone(r));
+      this.emitChange(store);
       return;
     }
     const idb = await this.openIDB();
@@ -170,7 +175,10 @@ class PharmacyDatabase {
       const tx = idb.transaction(store, 'readwrite');
       const os = tx.objectStore(store);
       for (const r of records) os.put(r);
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        this.emitChange(store);
+        resolve();
+      };
       tx.onerror = () => reject(tx.error);
     });
   }
@@ -178,13 +186,17 @@ class PharmacyDatabase {
   async clear(store: StoreName): Promise<void> {
     if (this.useMemory) {
       this.memStores.get(store)!.clear();
+      this.emitChange(store);
       return;
     }
     const idb = await this.openIDB();
     return new Promise((resolve, reject) => {
       const tx = idb.transaction(store, 'readwrite');
       tx.objectStore(store).clear();
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        this.emitChange(store);
+        resolve();
+      };
       tx.onerror = () => reject(tx.error);
     });
   }
@@ -200,23 +212,47 @@ class PharmacyDatabase {
     });
   }
 
+  private changeListeners = new Set<(store: StoreName) => void>();
+
+  onChange(listener: (store: StoreName) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private emitChange(store: StoreName) {
+    if (store === 'backupSnapshots' || store === 'syncQueue') return;
+    for (const listener of this.changeListeners) {
+      try {
+        listener(store);
+      } catch {
+        // never break DB writes
+      }
+    }
+  }
+
   // Atomic multi-store batch commit (either all writes succeed or none)
   async atomicWrite(ops: Array<{ store: StoreName; record: unknown }>): Promise<void> {
     if (ops.length === 0) return;
+    const storeSet = Array.from(new Set(ops.map((o) => o.store)));
     if (this.useMemory) {
       for (const op of ops) {
         this.memStores.get(op.store)!.set((op.record as { id: string }).id, structuredClone(op.record));
       }
+      storeSet.forEach((s) => this.emitChange(s));
       return;
     }
-    const storeSet = Array.from(new Set(ops.map((o) => o.store)));
     const idb = await this.openIDB();
     return new Promise((resolve, reject) => {
       const tx = idb.transaction(storeSet, 'readwrite');
       for (const op of ops) {
         tx.objectStore(op.store).put(op.record);
       }
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        storeSet.forEach((s) => this.emitChange(s));
+        resolve();
+      };
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error('Atomic transaction aborted'));
     });
@@ -224,6 +260,10 @@ class PharmacyDatabase {
 }
 
 export const db = new PharmacyDatabase();
+
+export function onDatabaseChange(listener: (store: StoreName) => void): () => void {
+  return db.onChange(listener);
+}
 
 export function getOrCreateDeviceId(): string {
   const key = 'my_pharmacy_device_id';

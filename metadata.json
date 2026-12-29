@@ -1,0 +1,7 @@
+{
+  "name": "MY PHARMACY BILLING SYSTEM",
+  "description": "Offline-First Nepal Pharmacy Billing, Stock & POS Management System",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}

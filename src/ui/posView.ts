@@ -1,5 +1,6 @@
 import { computeInvoiceTotals, createInvoiceTransaction, db } from '../db/database';
 import { t } from '../i18n/translations';
+import { openBarcodeScannerModal } from '../services/barcodeScanner';
 import { escHtml } from '../services/receiptRenderer';
 import type { Customer, InvoiceItem, Medicine, MedicineBatch, PaymentMethod, SaleUnitMode } from '../types';
 import { daysUntilDate, formatAdDate } from '../utils/bsCalendar';
@@ -495,68 +496,25 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
   });
 
   container.querySelector('#pos-scan-btn')?.addEventListener('click', () => {
-    openModal({
-      title: 'Barcode Scanner',
-      size: 'sm',
-      bodyHtml: `
-        <div class="grid">
-          <video id="bar-vid" style="width:100%;border-radius:14px;background:#000;aspect-ratio:16/10;object-fit:cover;" playsinline muted></video>
-          <div class="field"><label>Or Enter / Scan Barcode Manually</label><input id="bar-manual" class="input mono" placeholder="Scan with USB/BT scanner & press Enter" /></div>
-        </div>`,
-      onMount(root, close) {
-        let stream: MediaStream | null = null;
-        let stop = false;
-        const vid = root.querySelector('#bar-vid') as HTMLVideoElement;
-        const manual = root.querySelector('#bar-manual') as HTMLInputElement;
-        manual.focus();
-        manual.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' && manual.value.trim()) {
-            const found = medicines.find((m) => m.barcode === manual.value.trim());
-            stream?.getTracks().forEach((tr) => tr.stop());
-            close();
-            if (found) openUnitPickerModal(found);
-            else showToast(`Barcode ${manual.value.trim()} not found`, 'err');
-          }
-        });
-        navigator.mediaDevices
-          ?.getUserMedia({ video: { facingMode: 'environment' } })
-          .then(async (s) => {
-            if (stop) { s.getTracks().forEach((tr) => tr.stop()); return; }
-            stream = s;
-            vid.srcObject = s;
-            await vid.play();
-            const BD = (window as any).BarcodeDetector;
-            if (BD) {
-              const det = new BD({ formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'qr_code', 'upc_a'] });
-              const loop = async () => {
-                if (stop) return;
-                try {
-                  const res = await det.detect(vid);
-                  if (res[0]?.rawValue) {
-                    const found = medicines.find((m) => m.barcode === res[0].rawValue);
-                    stop = true;
-                    stream?.getTracks().forEach((tr) => tr.stop());
-                    close();
-                    if (found) openUnitPickerModal(found);
-                    else showToast(`Scanned ${res[0].rawValue} (not registered)`, 'err');
-                    return;
-                  }
-                } catch {}
-                requestAnimationFrame(loop);
-              };
-              requestAnimationFrame(loop);
-            }
-          })
-          .catch(() => {});
-
-        const obs = new MutationObserver(() => {
-          if (!document.body.contains(root)) {
-            stop = true;
-            stream?.getTracks().forEach((tr) => tr.stop());
-            obs.disconnect();
-          }
-        });
-        obs.observe(document.body, { childList: true });
+    openBarcodeScannerModal({
+      lang,
+      onDetected: (rawCode) => {
+        const code = rawCode.trim().toLowerCase();
+        const found = medicines.find((m) => m.barcode && m.barcode.trim().toLowerCase() === code);
+        if (found) {
+          openUnitPickerModal(found);
+        } else {
+          // Also populate search field so user can immediately see or search the scanned code
+          searchEl.value = rawCode.trim();
+          searchQuery = rawCode.trim();
+          renderCatalog();
+          showToast(
+            lang === 'ne'
+              ? `बारकोड "${rawCode.trim()}" दर्ता छैन। औषधि व्यवस्थापनमा गएर यो बारकोड थप्नुहोस्।`
+              : `Barcode "${rawCode.trim()}" not registered yet. Add it in Medicines first.`,
+            'err'
+          );
+        }
       },
     });
   });

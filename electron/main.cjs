@@ -225,6 +225,46 @@ async function createWindow() {
   });
 
   await mainWindow.loadURL(`http://localhost:${port}`);
+  let allowClose = false;
+  let closeInProgress = false;
+  mainWindow.on('close', async (e) => {
+    if (allowClose) return;
+    e.preventDefault();
+    if (closeInProgress) return;
+    closeInProgress = true;
+    let backupResult = false;
+    try {
+      backupResult = await Promise.race([
+        mainWindow.webContents.executeJavaScript(
+          'window.__pharmacyBackupBeforeClose ? window.__pharmacyBackupBeforeClose() : "no_data"',
+          true
+        ),
+        new Promise((resolve) => setTimeout(() => resolve('timeout'), 6000)),
+      ]);
+    } catch {
+      backupResult = false;
+    }
+    if (backupResult === true || backupResult === 'no_data') {
+      allowClose = true;
+      mainWindow.close();
+      return;
+    }
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Backup Required Before Closing',
+      message: 'Real-time backup could not finish saving yet.',
+      detail: 'Please wait or cancel to save your backup file before closing the app.',
+      buttons: ['Cancel (Stay Open)', 'Close Anyway'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response === 1) {
+      allowClose = true;
+      mainWindow.close();
+    } else {
+      closeInProgress = false;
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });

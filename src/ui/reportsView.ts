@@ -31,7 +31,7 @@ const REPORT_LIST: Array<{ id: ReportId; en: string; ne: string }> = [
   { id: 'purchase', en: 'Purchase Report', ne: 'खरिद रिपोर्ट' },
   { id: 'profit', en: 'Profit Report', ne: 'नाफा रिपोर्ट' },
   { id: 'stock', en: 'Stock Valuation Report', ne: 'स्टक रिपोर्ट' },
-  { id: 'medicine_sales', en: 'Medicine-wise Sales', ne: 'औषधि अनुसार बिक्री' },
+  { id: 'medicine_sales', en: 'Item Sales & Profit', ne: 'आइटम बिक्री र नाफा' },
   { id: 'batch_stock', en: 'Batch-wise Stock', ne: 'ब्याच अनुसार स्टक' },
   { id: 'expiry', en: 'Expiry Report', ne: 'म्याद रिपोर्ट (Expiry)' },
   { id: 'vat', en: 'VAT Report', ne: 'भ्याट (VAT) रिपोर्ट' },
@@ -142,21 +142,38 @@ export async function renderReportsView(container: HTMLElement, ctx: AppContext)
       const totalCost = roundMoney(rows.reduce((s, r) => s + Number(r[5]), 0));
       summaryText = `Active Medicines: ${rows.length} | Stock Cost Valuation: ${cur} ${totalCost.toFixed(2)}`;
     } else if (selectedReport === 'medicine_sales') {
-      const agg = new Map<string, { name: string; pcs: number; revenue: number; profit: number }>();
+      const agg = new Map<string, { name: string; pcs: number; cost: number; revenue: number; profit: number }>();
       for (const inv of activeSales) {
         for (const it of inv.items) {
-          const curM = agg.get(it.medicineId) || { name: it.medicineName, pcs: 0, revenue: 0, profit: 0 };
+          const curM = agg.get(it.medicineId) || { name: it.medicineName, pcs: 0, cost: 0, revenue: 0, profit: 0 };
+          const rev = it.lineTotal - it.vatAmount;
           curM.pcs += it.totalPieces;
-          curM.revenue = roundMoney(curM.revenue + (it.lineTotal - it.vatAmount));
-          curM.profit = roundMoney(curM.profit + (it.lineTotal - it.vatAmount - it.purchaseCostTotal));
+          curM.cost = roundMoney(curM.cost + it.purchaseCostTotal);
+          curM.revenue = roundMoney(curM.revenue + rev);
+          curM.profit = roundMoney(curM.profit + (rev - it.purchaseCostTotal));
           agg.set(it.medicineId, curM);
         }
       }
-      headers = ['Medicine Name', 'Total Pieces Sold', 'Net Sales (Ex-VAT)', 'Estimated Profit'];
+      for (const cn of creditNotes) {
+        for (const it of cn.items) {
+          const curM = agg.get(it.medicineId) || { name: it.medicineName, pcs: 0, cost: 0, revenue: 0, profit: 0 };
+          const rev = it.lineTotal - it.vatAmount;
+          curM.pcs -= it.totalPieces;
+          curM.cost = roundMoney(curM.cost - it.purchaseCostTotal);
+          curM.revenue = roundMoney(curM.revenue - rev);
+          curM.profit = roundMoney(curM.profit - (rev - it.purchaseCostTotal));
+          agg.set(it.medicineId, curM);
+        }
+      }
+      headers = ['Item / Medicine', 'Qty Sold (Pcs)', 'Buy Cost', 'Net Sales (Ex-VAT)', 'Item Profit', 'Margin %'];
       rows = Array.from(agg.values())
-        .sort((a, b) => b.revenue - a.revenue)
-        .map((x) => [x.name, x.pcs, x.revenue, x.profit]);
-      summaryText = `Unique Medicines Sold: ${rows.length}`;
+        .sort((a, b) => b.profit - a.profit)
+        .map((x) => {
+          const pct = x.revenue > 0 ? roundMoney((x.profit / x.revenue) * 100) : 0;
+          return [x.name, x.pcs, x.cost, x.revenue, x.profit, `${pct.toFixed(1)}%`];
+        });
+      const totalItemProfit = roundMoney(Array.from(agg.values()).reduce((s, x) => s + x.profit, 0));
+      summaryText = `Unique Items Sold: ${rows.length} | Total Item Profit (Ex-VAT): ${cur} ${totalItemProfit.toFixed(2)}`;
     } else if (selectedReport === 'batch_stock') {
       headers = ['Medicine', 'Batch No', 'Mfg Date', 'Expiry Date', 'Stock (Pcs)', 'Buy/Pc', 'Cost Value', 'Rack'];
       rows = batches

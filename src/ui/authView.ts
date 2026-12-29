@@ -11,9 +11,15 @@ import { getDeviceName, pairWithServer, performFullBidirectionalSync } from '../
 import type { Language, LoginHistory, ShopSettings, User } from '../types';
 import { getTodayDualDate } from '../utils/bsCalendar';
 import { generateId, generateSalt, hashSecret, verifySecret } from '../utils/crypto';
-import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { showToast } from './helpers';
-import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
+import { mountUpdatePanel } from './updatePanel';
+import {
+  ALL_BACKUP_DATASET_KEYS,
+  inspectBackupBytes,
+  restoreSelectedDatasets,
+  unlockBackupFile,
+  type InspectedBackupFile,
+} from '../services/zipAndExcel';
 
 export function renderAuthScreen(params: {
   container: HTMLElement;
@@ -86,8 +92,14 @@ export function renderAuthScreen(params: {
               }
               <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">${escHtml(t(lang, 'signIn'))}</button>
             </form>
+            <div id="auth-update-host" style="margin-top:16px;padding-top:14px;border-top:1px solid #fce7f3;"></div>
           </div>
         </div>`;
+
+      const loginUpdateHost = container.querySelector<HTMLElement>('#auth-update-host');
+      if (loginUpdateHost) {
+        mountUpdatePanel(loginUpdateHost, lang, { compact: true, showDescription: false });
+      }
 
       container.querySelector('#auth-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
       container.querySelectorAll<HTMLButtonElement>('[data-lt]').forEach((b) => {
@@ -186,90 +198,109 @@ export function renderAuthScreen(params: {
     return;
   }
 
-  // First-Run Setup Wizard
-  let setupTab: 'new_shop' | 'join_wifi' = 'new_shop';
-  const shopForm: ShopSettings = { ...createDefaultShopSettings(), ...settings };
+  // First-Run Setup (Simple Create Account — shop details are configured inside App Setup)
+  let setupTab: 'new_shop' | 'join_wifi' | 'restore_backup' = 'new_shop';
+  let inspectedSetupBackup: InspectedBackupFile | null = null;
 
   const paintSetup = () => {
     container.innerHTML = `
       <div class="auth-wrap">
-        <div class="auth-card wide">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #fce7f3;padding-bottom:14px;margin-bottom:16px;">
-            <div style="display:flex;align-items:center;gap:12px;">
-              <div style="width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,#db2777,#ec4899);color:#fff;font-size:26px;font-weight:900;display:flex;align-items:center;justify-content:center;">+</div>
-              <div>
-                <h1 style="margin:0;font-size:18px;font-weight:900;color:#500724;">${escHtml(t(lang, 'welcomeSetup'))}</h1>
-                <div style="font-size:12px;color:#64748b;">${escHtml(t(lang, 'appSubtitle'))}</div>
-              </div>
-            </div>
-            <button type="button" id="setup-lang-btn" class="btn btn-soft btn-sm">${lang === 'ne' ? 'Switch to English' : 'नेपाली भाषा'}</button>
+        <div class="auth-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+            <span class="date-pill tabular-nums">${escHtml(today.bs)} BS • ${escHtml(today.ad)} AD</span>
+            <button type="button" id="setup-lang-btn" class="btn btn-soft btn-sm">${lang === 'ne' ? 'English' : 'नेपाली'}</button>
+          </div>
+          <div style="text-align:center;margin-bottom:16px;">
+            <div style="width:52px;height:52px;border-radius:16px;background:linear-gradient(135deg,#db2777,#ec4899);color:#fff;font-size:26px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;margin-bottom:8px;">+</div>
+            <h1 style="margin:0;font-size:19px;font-weight:900;color:#500724;">${lang === 'ne' ? 'खाता बनाउनुहोस्' : 'Create Account'}</h1>
+            <div style="font-size:12px;color:#64748b;margin-top:3px;">${escHtml(t(lang, 'appName'))}</div>
           </div>
 
-          <div class="tabs-bar" style="display:grid;grid-template-columns:1fr 1fr;">
-            <button type="button" class="tab-btn ${setupTab === 'new_shop' ? 'active' : ''}" data-st="new_shop">🏥 ${lang === 'ne' ? 'नयाँ औषधि पसल दर्ता' : 'Register New Pharmacy'}</button>
-            <button type="button" class="tab-btn ${setupTab === 'join_wifi' ? 'active' : ''}" data-st="join_wifi">📶 ${lang === 'ne' ? 'Wi-Fi Main Server मा जोड्नुहोस्' : 'Join Existing Wi-Fi Server'}</button>
+          <div class="tabs-bar" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));">
+            <button type="button" class="tab-btn ${setupTab === 'new_shop' ? 'active' : ''}" data-st="new_shop">👤 ${lang === 'ne' ? 'नयाँ खाता' : 'Create'}</button>
+            <button type="button" class="tab-btn ${setupTab === 'restore_backup' ? 'active' : ''}" data-st="restore_backup">♻ ${lang === 'ne' ? 'ब्याकअप' : 'Restore'}</button>
+            <button type="button" class="tab-btn ${setupTab === 'join_wifi' ? 'active' : ''}" data-st="join_wifi">📶 ${lang === 'ne' ? 'Wi-Fi' : 'Join Wi-Fi'}</button>
           </div>
 
-          <div id="setup-err" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;font-size:12px;font-weight:700;"></div>
+          <div id="setup-err" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:12px;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;font-size:12px;font-weight:700;"></div>
 
           ${
-            setupTab === 'join_wifi'
+            setupTab === 'restore_backup'
               ? `
-              <form id="join-form" class="card-pink grid">
+              <div class="grid" style="gap:10px;">
+                <div style="font-size:12px;color:#64748b;">
+                  ${
+                    lang === 'ne'
+                      ? 'ब्याकअप फाइल (.zip, .json वा .xlsx) छान्नुहोस् — सबै पसल विवरण, खाता र बिल जस्ताको तस्तै आउँछ।'
+                      : 'Choose your backup file (.zip, .json, or .xlsx) to restore your exact shop details, accounts, and data.'
+                  }
+                </div>
+                <input type="file" id="sr-file" accept=".zip,.json,.xlsx" class="input" style="padding:6px;" />
+                ${
+                  inspectedSetupBackup
+                    ? `<div class="card-pink grid" style="gap:10px;">
+                        <div>
+                          <strong style="font-size:13px;color:#831843;">${inspectedSetupBackup.isProtected ? '🔒' : '📄'} ${escHtml(inspectedSetupBackup.backupName)}</strong>
+                          <div style="font-size:11.5px;color:#64748b;">${escHtml(inspectedSetupBackup.dateBs || '—')} BS / ${escHtml(inspectedSetupBackup.dateAd || '—')} AD</div>
+                        </div>
+                        ${
+                          inspectedSetupBackup.isProtected
+                            ? `<div class="field">
+                                <label>${lang === 'ne' ? 'ब्याकअप पासवर्ड' : 'Backup Password'}</label>
+                                <input id="sr-pass" type="password" class="input" placeholder="••••••••" />
+                              </div>`
+                            : ''
+                        }
+                        <button type="button" id="sr-run" class="btn btn-primary" style="width:100%;">♻ ${lang === 'ne' ? 'पूरा डाटा रिस्टोर गर्नुहोस्' : 'Restore Full Data & Continue'}</button>
+                      </div>`
+                    : ''
+                }
+              </div>`
+              : setupTab === 'join_wifi'
+              ? `
+              <form id="join-form" class="grid" style="gap:10px;">
                 <div class="field"><label>Main Server LAN URL</label><input id="j-url" type="url" class="input" placeholder="http://192.168.1.50:8080" required /></div>
                 <div class="field"><label>6-Digit Pairing Code</label><input id="j-code" type="text" class="input mono" placeholder="123456" required /></div>
-                <button type="submit" class="btn btn-primary">${lang === 'ne' ? 'जोड्नुहोस् र डाटा सिङ्क गर्नुहोस्' : 'Pair & Pull Shop Database'}</button>
+                <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">${lang === 'ne' ? 'जोड्नुहोस् र डाटा सिङ्क गर्नुहोस्' : 'Pair & Pull Shop Database'}</button>
               </form>`
               : `
-              <form id="setup-form" class="grid" style="gap:14px;">
-                <div class="grid grid-3">
-                  <div class="field"><label>${lang === 'ne' ? 'पसलको नाम (English) *' : 'Pharmacy Name (English) *'}</label><input id="s-name" class="input" value="${escHtml(shopForm.pharmacyName)}" placeholder="e.g. Himalayan Care Pharmacy" required /></div>
-                  <div class="field">
-                    <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                      <span>${lang === 'ne' ? 'पसलको नाम (नेपाली)' : 'Pharmacy Name (Nepali)'}</span>
-                      <button type="button" id="s-auto-ne" class="ne-toggle-pill on" style="cursor:pointer;">अ Auto</button>
-                    </label>
-                    <input id="s-namene" class="input" value="${escHtml(shopForm.pharmacyNameNe)}" placeholder="${lang === 'ne' ? 'English मा लेख्नुहोस् → नेपाली बन्छ (जस्तै: himalayan pharmacy)' : 'Type in English -> converts to नेपाली (e.g. himalayan pharmacy)'}" />
-                  </div>
-                  <div class="field"><label>${lang === 'ne' ? 'संचालकको नाम (Owner) *' : 'Owner Name *'}</label><input id="s-owner" class="input" value="${escHtml(shopForm.ownerName)}" placeholder="Full Name" required /></div>
-                  <div class="field"><label>PAN Number (9 Digits)</label><input id="s-pan" class="input mono" value="${escHtml(shopForm.panNumber)}" placeholder="609630237" /></div>
-                  <div class="field"><label>Registration Number</label><input id="s-reg" class="input" value="${escHtml(shopForm.registrationNumber)}" /></div>
-                  <div class="field"><label>DDA / Pharmacy License No.</label><input id="s-lic" class="input" value="${escHtml(shopForm.licenseNumber)}" /></div>
-                  <div class="field"><label>Phone Number</label><input id="s-phone" type="tel" class="input" value="${escHtml(shopForm.phone)}" placeholder="98XXXXXXXX" /></div>
-                  <div class="field"><label>Email</label><input id="s-email" type="email" class="input" value="${escHtml(shopForm.email)}" placeholder="pharmacy@email.com" /></div>
-                  <div class="field"><label>Shop Logo (Optional)</label><input id="s-logo" type="file" accept="image/*" class="input" style="padding:5px;" /></div>
+              <form id="setup-form" class="grid" style="gap:12px;">
+                <div class="field">
+                  <label>${lang === 'ne' ? 'पूरा नाम (Full Name) *' : 'Full Name *'}</label>
+                  <input id="o-full" class="input" placeholder="${lang === 'ne' ? 'आफ्नो पूरा नाम लेख्नुहोस्' : 'Enter your full name'}" autocomplete="name" required />
                 </div>
-
-                <div class="card-pink">
-                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">
-                    <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:800;color:#500724;">
-                      <input type="checkbox" id="s-vat-on" ${shopForm.vatRegistered ? 'checked' : ''} style="width:16px;height:16px;accent-color:#db2777;" />
-                      ${lang === 'ne' ? 'VAT दर्ता भएको पसल (VAT लागू गर्नुहोस्)' : 'VAT Registered Store (Enable VAT Billing)'}
-                    </label>
-                    <input id="s-vat-no" class="input mono" style="width:180px;display:${shopForm.vatRegistered ? 'block' : 'none'};" value="${escHtml(shopForm.vatNumber)}" placeholder="VAT Number" />
-                    <input id="s-vat-rate" type="number" step="0.5" class="input" style="width:110px;display:${shopForm.vatRegistered ? 'block' : 'none'};" value="${shopForm.defaultVatRate || 13}" placeholder="VAT %" />
-                  </div>
+                <div class="field">
+                  <label>${escHtml(t(lang, 'username'))} *</label>
+                  <input id="o-user" class="input" value="owner" autocomplete="username" required />
                 </div>
-
-                <div id="setup-nepal-addr"></div>
-                <div id="setup-open-date"></div>
-
-                <div class="card-pink">
-                  <strong style="display:block;margin-bottom:8px;font-size:13px;color:#831843;">🔐 ${lang === 'ne' ? 'Owner लगइन खाता सिर्जना गर्नुहोस्' : 'Create Owner Login Account'}</strong>
-                  <div class="grid grid-3">
-                    <div class="field"><label>${escHtml(t(lang, 'username'))} *</label><input id="o-user" class="input" value="owner" required /></div>
-                    <div class="field"><label>${escHtml(t(lang, 'password'))} * (min 4)</label><input id="o-pass" type="password" class="input" minlength="4" placeholder="••••••••" required /></div>
-                    <div class="field"><label>Quick PIN (4-6 digits, optional)</label><input id="o-pin" type="password" inputmode="numeric" maxlength="6" class="input mono" placeholder="e.g. 1234" /></div>
-                  </div>
+                <div class="field">
+                  <label>${escHtml(t(lang, 'password'))} * (min 4)</label>
+                  <input id="o-pass" type="password" class="input" minlength="4" placeholder="••••••••" autocomplete="new-password" required />
                 </div>
-
-                <button type="submit" class="btn btn-primary" style="width:100%;padding:13px;font-size:14px;">
-                  ✓ ${lang === 'ne' ? 'पसल दर्ता पूरा गर्नुहोस् र सिस्टम सुरु गर्नुहोस्' : 'Complete Pharmacy Registration & Start'}
+                <div class="field">
+                  <label>${lang === 'ne' ? 'Quick PIN (4-6 अंक, ऐच्छिक)' : 'Quick PIN (4-6 digits, optional)'}</label>
+                  <input id="o-pin" type="password" inputmode="numeric" maxlength="6" class="input mono" placeholder="e.g. 1234" />
+                </div>
+                <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">
+                  ✓ ${lang === 'ne' ? 'खाता बनाउनुहोस् र अगाडि बढ्नुहोस्' : 'Create Account & Continue'}
                 </button>
+                <div style="font-size:11.5px;color:#64748b;text-align:center;line-height:1.45;">
+                  ${
+                    lang === 'ne'
+                      ? 'पसलको नाम, ठेगाना, PAN/VAT र अन्य विवरण लगइनपछि एपभित्र "App Setup" मा सेट गर्नुहोस्।'
+                      : 'Shop name, address, PAN/VAT & details will be set up inside the app after login.'
+                  }
+                </div>
               </form>`
           }
+          <div id="setup-update-host" style="margin-top:16px;padding-top:14px;border-top:1px solid #fce7f3;"></div>
         </div>
       </div>`;
+
+    const setupUpdateHost = container.querySelector<HTMLElement>('#setup-update-host');
+    if (setupUpdateHost) {
+      mountUpdatePanel(setupUpdateHost, lang, { compact: true, showDescription: false });
+    }
 
     container.querySelector('#setup-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
     container.querySelectorAll<HTMLButtonElement>('[data-st]').forEach((b) => {
@@ -278,6 +309,48 @@ export function renderAuthScreen(params: {
         paintSetup();
       });
     });
+
+    if (setupTab === 'restore_backup') {
+      container.querySelector('#sr-file')?.addEventListener('change', async (e) => {
+        const file = (e.target as HTMLInputElement).files?.[0];
+        if (!file) return;
+        const errEl = container.querySelector('#setup-err') as HTMLElement;
+        errEl.style.display = 'none';
+        try {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          inspectedSetupBackup = await inspectBackupBytes(file.name, buf);
+          paintSetup();
+        } catch (err) {
+          inspectedSetupBackup = null;
+          errEl.textContent = err instanceof Error ? err.message : 'Invalid backup file';
+          errEl.style.display = 'block';
+        }
+      });
+      container.querySelector('#sr-run')?.addEventListener('click', async () => {
+        if (!inspectedSetupBackup) return;
+        const errEl = container.querySelector('#setup-err') as HTMLElement;
+        errEl.style.display = 'none';
+        try {
+          const pass = (container.querySelector('#sr-pass') as HTMLInputElement | null)?.value || '';
+          const payload = await unlockBackupFile(inspectedSetupBackup, pass);
+          await restoreSelectedDatasets({
+            payload,
+            selectedKeys: ALL_BACKUP_DATASET_KEYS,
+            user: { id: 'system_restore', fullName: 'Setup Restore', role: 'owner' },
+            skipPreBackup: true,
+          });
+          showToast(
+            lang === 'ne' ? 'ब्याकअप रिस्टोर सफल भयो! अब लगइन गर्नुहोस्।' : 'Backup restored! Please sign in with your account.',
+            'ok'
+          );
+          window.location.reload();
+        } catch (err) {
+          errEl.textContent = err instanceof Error ? err.message : 'Restore failed';
+          errEl.style.display = 'block';
+        }
+      });
+      return;
+    }
 
     if (setupTab === 'join_wifi') {
       container.querySelector('#join-form')?.addEventListener('submit', async (e) => {
@@ -297,91 +370,26 @@ export function renderAuthScreen(params: {
       return;
     }
 
-    const addrHost = container.querySelector('#setup-nepal-addr') as HTMLElement;
-    mountNepalAddressPicker(addrHost, shopForm.address, lang, (nextAddr) => {
-      shopForm.address = nextAddr;
-    });
-
-    const dateHost = container.querySelector('#setup-open-date') as HTMLElement;
-    mountDualDatePicker(
-      dateHost,
-      lang === 'ne' ? 'पसल खुलेको मिति (Opening Date - BS & AD)' : 'Shop Opening Date (BS & AD)',
-      shopForm.openingDateAd,
-      lang,
-      (ad, bs) => {
-        shopForm.openingDateAd = ad;
-        shopForm.openingDateBs = bs;
-      }
-    );
-
-    const vatCb = container.querySelector('#s-vat-on') as HTMLInputElement;
-    vatCb.addEventListener('change', () => {
-      shopForm.vatRegistered = vatCb.checked;
-      (container.querySelector('#s-vat-no') as HTMLElement).style.display = vatCb.checked ? 'block' : 'none';
-      (container.querySelector('#s-vat-rate') as HTMLElement).style.display = vatCb.checked ? 'block' : 'none';
-    });
-
-    container.querySelector('#s-logo')?.addEventListener('change', (e) => {
-      const f = (e.target as HTMLInputElement).files?.[0];
-      if (!f) return;
-      const r = new FileReader();
-      r.onload = () => {
-        if (typeof r.result === 'string') shopForm.logoDataUrl = r.result;
-      };
-      r.readAsDataURL(f);
-    });
-
-    const nameEnInput = container.querySelector('#s-name') as HTMLInputElement;
-    const nameNeInput = container.querySelector('#s-namene') as HTMLInputElement;
-    let manualNameNe = Boolean(shopForm.pharmacyNameNe.trim());
-    const nameNeCtrl = attachNepaliInput(nameNeInput, {
-      defaultEnabled: true,
-      lang,
-      onValueChange: (val) => {
-        shopForm.pharmacyNameNe = val;
-      },
-    });
-    nameNeInput?.addEventListener('input', () => {
-      manualNameNe = Boolean(nameNeInput.value.trim());
-      shopForm.pharmacyNameNe = nameNeInput.value;
-    });
-    nameEnInput?.addEventListener('input', () => {
-      shopForm.pharmacyName = nameEnInput.value;
-      if (!manualNameNe) {
-        const autoNe = romanizedToNepali(nameEnInput.value);
-        nameNeInput.value = autoNe;
-        shopForm.pharmacyNameNe = autoNe;
-      }
-    });
-    container.querySelector('#s-auto-ne')?.addEventListener('click', () => {
-      const source = nameEnInput.value.trim() || nameNeInput.value.trim();
-      const converted = romanizedToNepali(source);
-      nameNeInput.value = converted;
-      shopForm.pharmacyNameNe = converted;
-      manualNameNe = false;
-      nameNeCtrl.setEnabled(true);
-    });
-
     container.querySelector('#setup-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = container.querySelector('#setup-err') as HTMLElement;
       errEl.style.display = 'none';
 
-      nameNeCtrl.convertNow();
-      const name = (container.querySelector('#s-name') as HTMLInputElement).value.trim();
-      const nameNe = (container.querySelector('#s-namene') as HTMLInputElement).value.trim() || romanizedToNepali(name);
-      const owner = (container.querySelector('#s-owner') as HTMLInputElement).value.trim();
+      const fullName = (container.querySelector('#o-full') as HTMLInputElement).value.trim();
       const uname = (container.querySelector('#o-user') as HTMLInputElement).value.trim().toLowerCase();
       const pass = (container.querySelector('#o-pass') as HTMLInputElement).value;
       const pin = (container.querySelector('#o-pin') as HTMLInputElement).value.trim();
 
-      if (!name || !owner || !uname || pass.length < 4) {
-        errEl.textContent = 'Pharmacy Name, Owner Name, Username, and Password (min 4 chars) are required.';
+      if (!fullName || !uname || pass.length < 4) {
+        errEl.textContent =
+          lang === 'ne'
+            ? 'पूरा नाम, प्रयोगकर्ता नाम र पासवर्ड (कम्तीमा ४ अक्षर) आवश्यक छ।'
+            : 'Full Name, Username, and Password (min 4 chars) are required.';
         errEl.style.display = 'block';
         return;
       }
       if (pin && !/^\d{4,6}$/.test(pin)) {
-        errEl.textContent = 'PIN must be 4 to 6 digits.';
+        errEl.textContent = lang === 'ne' ? 'PIN ४ देखि ६ अंकको हुनुपर्छ।' : 'PIN must be 4 to 6 digits.';
         errEl.style.display = 'block';
         return;
       }
@@ -395,8 +403,8 @@ export function renderAuthScreen(params: {
       const ownerUser: User = {
         id: generateId('usr'),
         username: uname,
-        fullName: owner,
-        phone: (container.querySelector('#s-phone') as HTMLInputElement).value.trim(),
+        fullName,
+        phone: '',
         role: 'owner',
         passwordHash: passHash,
         passwordSalt: passSalt,
@@ -409,21 +417,12 @@ export function renderAuthScreen(params: {
         version: 1,
       };
 
-      const vatReg = (container.querySelector('#s-vat-on') as HTMLInputElement).checked;
       const finalShop: ShopSettings = {
-        ...shopForm,
+        ...createDefaultShopSettings(),
         id: 'default',
-        pharmacyName: name,
-        pharmacyNameNe: nameNe,
-        ownerName: owner,
-        panNumber: (container.querySelector('#s-pan') as HTMLInputElement).value.trim(),
-        registrationNumber: (container.querySelector('#s-reg') as HTMLInputElement).value.trim(),
-        licenseNumber: (container.querySelector('#s-lic') as HTMLInputElement).value.trim(),
-        phone: (container.querySelector('#s-phone') as HTMLInputElement).value.trim(),
-        email: (container.querySelector('#s-email') as HTMLInputElement).value.trim(),
-        vatRegistered: vatReg,
-        vatNumber: vatReg ? (container.querySelector('#s-vat-no') as HTMLInputElement).value.trim() : '',
-        defaultVatRate: vatReg ? Number((container.querySelector('#s-vat-rate') as HTMLInputElement).value) || 13 : 0,
+        pharmacyName: '',
+        pharmacyNameNe: '',
+        ownerName: fullName,
         language: lang,
         setupCompleted: true,
         updatedAt: nowIso,
@@ -452,15 +451,20 @@ export function renderAuthScreen(params: {
       await enqueueSyncRecord('users', ownerUser.id, ownerUser);
       await enqueueSyncRecord('loginHistory', loginLog.id, loginLog);
       await appendAuditLog({
-        entityType: 'settings',
-        entityId: 'default',
-        action: 'SHOP_REGISTERED',
-        summary: `Registered pharmacy "${finalShop.pharmacyName}" and Owner "${ownerUser.fullName}"`,
-        afterData: { pharmacyName: finalShop.pharmacyName, panNumber: finalShop.panNumber },
+        entityType: 'user',
+        entityId: ownerUser.id,
+        action: 'OWNER_ACCOUNT_CREATED',
+        summary: `Created Owner account "${ownerUser.fullName}" (${ownerUser.username})`,
+        afterData: { username: ownerUser.username, fullName: ownerUser.fullName },
         user: ownerUser,
       });
 
-      showToast(lang === 'ne' ? 'पसल दर्ता सफलतापूर्वक सम्पन्न भयो!' : 'Pharmacy registered successfully!', 'ok');
+      showToast(
+        lang === 'ne'
+          ? 'खाता बन्यो! अब एपभित्र पसलको विवरण सेट गर्नुहोस्।'
+          : 'Account created! Now set up your pharmacy details inside the app.',
+        'ok'
+      );
       onAuthenticated(ownerUser, finalShop);
     });
   };

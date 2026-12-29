@@ -1,7 +1,13 @@
-import { createDefaultShopSettings, db } from './db/database';
+import { createDefaultShopSettings, db, onDatabaseChange } from './db/database';
 import { t } from './i18n/translations';
 import { escHtml } from './services/receiptRenderer';
 import { getSavedServerUrl, performFullBidirectionalSync } from './services/syncService';
+import {
+  flushRealtimeAutoBackup,
+  flushRealtimeBackupOnClose,
+  scheduleRealtimeAutoBackup,
+  tryAutoRestoreOnAppOpen,
+} from './services/zipAndExcel';
 import type { Language, ShopSettings, User } from './types';
 import { getTodayDualDate } from './utils/bsCalendar';
 import { renderAuthScreen } from './ui/authView';
@@ -13,9 +19,11 @@ import { renderMedicinesView } from './ui/medicinesView';
 import { renderPosView } from './ui/posView';
 import { renderPurchasesView } from './ui/purchasesView';
 import { renderReportsView } from './ui/reportsView';
+import { renderAppSetupView } from './ui/appSetupView';
 import { renderAuditLogView, renderSettingsView, renderUsersView } from './ui/settingsUsersAuditView';
 import { renderStockAlertsView } from './ui/stockAlertsView';
 import { isAutoSyncEnabled, renderSyncView } from './ui/syncView';
+import { openUpdateModal, subscribeDesktopUpdateBadge } from './ui/updatePanel';
 
 const SESSION_USER_KEY = 'my_pharmacy_session_uid';
 const LANG_KEY = 'my_pharmacy_lang';
@@ -37,6 +45,7 @@ const NAV_ITEMS: NavEntry[] = [
   { id: 'reports', icon: '📈', labelKey: 'reports', perm: 'viewReports' },
   { id: 'sync', icon: '📶', labelKey: 'wifiSync' },
   { id: 'backup', icon: '💾', labelKey: 'backupRestore', perm: 'backupRestore' },
+  { id: 'setup', icon: '🏥', labelKey: 'appSetup', perm: 'manageSettings' },
   { id: 'users', icon: '👥', labelKey: 'usersRoles' },
   { id: 'settings', icon: '⚙', labelKey: 'shopSettings', perm: 'manageSettings' },
   { id: 'audit', icon: '🛡', labelKey: 'auditLog' },
@@ -49,8 +58,11 @@ class PharmacyApp {
   private currentUser: User | null = null;
   private lang: Language = 'en';
   private route = 'dashboard';
+  private navHistory: string[] = ['dashboard'];
+  private navIndex = 0;
   private mobileMenuOpen = false;
   private syncTimer: number | null = null;
+  private stopUpdateBadge: (() => void) | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -61,6 +73,8 @@ class PharmacyApp {
   }
 
   async init(): Promise<void> {
+    this.setupMobileViewportGuards();
+
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
@@ -73,16 +87,160 @@ class PharmacyApp {
     });
     window.addEventListener('offline', () => this.updateNetworkPill());
 
+    window.addEventListener('keydown', (e) => {
+      if (!this.currentUser) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
+      if (e.key === 'BrowserBack') {
+        e.preventDefault();
+        this.goBack();
+        return;
+      }
+      if (e.key === 'BrowserForward') {
+        e.preventDefault();
+        this.goForward();
+        return;
+      }
+      if (!isTyping && e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          this.goBack();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          this.goForward();
+        } else if (e.key.toLowerCase() === 'd' || e.key.toLowerCase() === 'h') {
+          e.preventDefault();
+          this.navigateTo('dashboard');
+        }
+      }
+    });
+
+    // Auto-restore latest real-time backup immediately when app opens on empty storage
+    try {
+      const autoRes = await tryAutoRestoreOnAppOpen();
+      if (autoRes.restored) {
+        showToast(
+          this.lang === 'ne'
+            ? `रियल-टाइम ब्याकअप स्वचालित रिस्टोर भयो (${autoRes.dateBs || autoRes.dateAd || ''})!`
+            : `Real-time backup auto-restored (${autoRes.dateBs || autoRes.dateAd || 'latest'})!`,
+          'ok'
+        );
+      }
+    } catch {
+      // continue startup normally
+    }
+
     await this.loadBootstrapData();
 
-    // Auto-sync interval (30s) when enabled and paired
+    // Real-time power-fail-safe auto-backup (JSON + Excel) almost instantly after every DB write
+    onDatabaseChange(() => {
+      scheduleRealtimeAutoBackup(300);
+    });
+
+    // Expose hook for Electron desktop window 'close' (X button) so it waits for backup FIRST
+    (window as unknown as Record<string, unknown>).__pharmacyBackupBeforeClose = async () => {
+      if (this.users.length === 0) return 'no_data';
+      return flushRealtimeAutoBackup('close');
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushRealtimeBackupOnClose();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      flushRealtimeBackupOnClose();
+    });
+    window.addEventListener('beforeunload', (e) => {
+      const shouldBlock = flushRealtimeBackupOnClose();
+      if (shouldBlock) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
+    // Save initial baseline backup immediately if DB already has data
+    if (this.users.length > 0) {
+      scheduleRealtimeAutoBackup(400);
+    }
+
+    // Power-fail safety heartbeat (every 30s) + Auto-sync interval
     this.syncTimer = window.setInterval(() => {
+      if (this.users.length > 0) {
+        void flushRealtimeAutoBackup('auto');
+      }
       if (this.currentUser && isAutoSyncEnabled() && navigator.onLine) {
         performFullBidirectionalSync(getSavedServerUrl()).catch(() => {});
       }
     }, 30000);
 
     this.render();
+  }
+
+  private setupMobileViewportGuards(): void {
+    const rootStyle = document.documentElement.style;
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      rootStyle.setProperty('--vvh', `${Math.round(vv.height)}px`);
+      rootStyle.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
+      const kbOpen = window.innerHeight - vv.height > 120;
+      document.body.classList.toggle('kb-open', kbOpen);
+    };
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+      syncViewport();
+    }
+
+    // Prevent iOS Safari pinch-zoom distortion during fast POS tapping
+    document.addEventListener(
+      'gesturestart',
+      (e) => {
+        e.preventDefault();
+      },
+      { passive: false }
+    );
+
+    // Prevent iOS Safari keyboard zoom drift and keep focused field visible above keyboard
+    document.addEventListener('focusin', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !/^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
+      if (window.innerWidth <= 960) {
+        setTimeout(() => {
+          syncViewport();
+          if (typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+        }, 260);
+      }
+    });
+
+    document.addEventListener('focusout', () => {
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
+        document.body.classList.remove('kb-open');
+        syncViewport();
+        if (window.scrollX !== 0) {
+          window.scrollTo(0, window.scrollY);
+        }
+        // Recover cleanly if iOS Safari zoomed slightly during focus
+        if (window.visualViewport && window.visualViewport.scale > 1.01) {
+          const vp = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+          if (vp) {
+            const orig = vp.content;
+            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+            setTimeout(() => {
+              vp.content = orig;
+            }, 50);
+          }
+        }
+      }, 120);
+    });
   }
 
   private async loadBootstrapData(): Promise<void> {
@@ -117,8 +275,66 @@ class PharmacyApp {
     this.render();
   }
 
-  private logout() {
+  private navigateTo(nextRoute: string, pushHistory = true) {
+    if (pushHistory && nextRoute !== this.route) {
+      this.navHistory = this.navHistory.slice(0, this.navIndex + 1);
+      this.navHistory.push(nextRoute);
+      if (this.navHistory.length > 40) {
+        this.navHistory.shift();
+      }
+      this.navIndex = this.navHistory.length - 1;
+    }
+    this.route = nextRoute;
+    this.mobileMenuOpen = false;
+    document.body.classList.remove('scroll-locked');
+    window.scrollTo(0, 0);
+    this.render();
+  }
+
+  private goBack() {
+    if (this.navIndex <= 0) return;
+    this.navIndex -= 1;
+    this.navigateTo(this.navHistory[this.navIndex], false);
+  }
+
+  private goForward() {
+    if (this.navIndex >= this.navHistory.length - 1) return;
+    this.navIndex += 1;
+    this.navigateTo(this.navHistory[this.navIndex], false);
+  }
+
+  private async logout() {
+    if (this.users.length > 0) {
+      showToast(
+        this.lang === 'ne' ? 'पहिले ब्याकअप सेभ हुँदैछ…' : 'Saving backup before logout…',
+        'ok'
+      );
+      try {
+        const ok = await flushRealtimeAutoBackup('close');
+        if (!ok) {
+          showToast(
+            this.lang === 'ne'
+              ? 'ब्याकअप पूरा भएन — कृपया Backup पेजमा गएर सेभ गर्नुहोस्।'
+              : 'Backup could not finish. Please save a backup first.',
+            'err'
+          );
+          this.navigateTo('backup');
+          return;
+        }
+      } catch {
+        showToast(
+          this.lang === 'ne'
+            ? 'ब्याकअप पूरा भएन — कृपया Backup पेजमा गएर सेभ गर्नुहोस्।'
+            : 'Backup failed. Please save a backup before logging out.',
+          'err'
+        );
+        this.navigateTo('backup');
+        return;
+      }
+    }
     this.currentUser = null;
+    this.navHistory = ['dashboard'];
+    this.navIndex = 0;
     try {
       sessionStorage.removeItem(SESSION_USER_KEY);
     } catch {}
@@ -141,7 +357,9 @@ class PharmacyApp {
           try {
             sessionStorage.setItem(SESSION_USER_KEY, u.id);
           } catch {}
-          this.route = 'dashboard';
+          this.route = updatedShop && !updatedShop.pharmacyName.trim() ? 'setup' : 'dashboard';
+          this.navHistory = [this.route];
+          this.navIndex = 0;
           this.render();
         },
       });
@@ -162,6 +380,8 @@ class PharmacyApp {
             sessionStorage.setItem(SESSION_USER_KEY, u.id);
           } catch {}
           this.route = 'dashboard';
+          this.navHistory = ['dashboard'];
+          this.navIndex = 0;
           this.render();
         },
       });
@@ -203,8 +423,16 @@ class PharmacyApp {
               .join('')}
           </nav>
 
-          <div class="sidebar-footer">
+          <div class="sidebar-footer" style="display:grid;gap:7px;">
+            <button type="button" id="btn-sidebar-update" class="btn btn-soft" style="width:100%;justify-content:space-between;">
+              <span>🔄 ${escHtml(t(this.lang, 'appUpdate'))}</span>
+              <span class="update-btn-badge" data-upd-badge style="display:none;"></span>
+            </button>
             <button type="button" id="btn-logout" class="btn btn-danger-soft" style="width:100%;">🚪 ${escHtml(t(this.lang, 'logout'))}</button>
+            <div style="text-align:center;font-size:10.5px;color:#64748b;line-height:1.35;padding-top:2px;">
+              Created by <strong style="color:#831843;">Jahagir</strong><br />
+              <a href="tel:+9779800961009" class="mono" style="color:#db2777;font-weight:700;text-decoration:none;">+9779800961009</a>
+            </div>
           </div>
         </aside>
 
@@ -212,10 +440,18 @@ class PharmacyApp {
           <header class="topbar">
             <div class="topbar-left">
               <button type="button" class="mobile-menu-btn" id="btn-mob-menu" aria-label="Menu">☰</button>
+              <div class="topbar-nav-group" role="group" aria-label="Navigation">
+                <button type="button" class="topbar-nav-btn" id="btn-nav-back" title="${this.lang === 'ne' ? 'पछाडि (Alt+←)' : 'Back (Alt+←)'}" aria-label="Back" ${this.navIndex <= 0 ? 'disabled' : ''}>←</button>
+                <button type="button" class="topbar-nav-btn" id="btn-nav-forward" title="${this.lang === 'ne' ? 'अगाडि (Alt+→)' : 'Forward (Alt+→)'}" aria-label="Forward" ${this.navIndex >= this.navHistory.length - 1 ? 'disabled' : ''}>→</button>
+                <button type="button" class="topbar-nav-btn home ${this.route === 'dashboard' ? 'is-home' : ''}" id="btn-nav-home" title="${this.lang === 'ne' ? 'ड्यासबोर्ड (Alt+D)' : 'Dashboard (Alt+D)'}" aria-label="Dashboard">🏠</button>
+              </div>
               <div class="page-title">${activeNav.icon} ${escHtml(t(this.lang, activeNav.labelKey))}</div>
             </div>
             <div class="topbar-right">
               <span class="date-pill tabular-nums hide-sm">${escHtml(today.bs)} BS • ${escHtml(today.ad)} AD</span>
+              <button type="button" id="btn-topbar-update" class="btn btn-outline btn-sm topbar-update-btn" title="${escHtml(t(this.lang, 'appUpdate'))}" aria-label="${escHtml(t(this.lang, 'appUpdate'))}">
+                <span>🔄</span><span class="hide-sm">${escHtml(t(this.lang, 'appUpdate'))}</span><span class="update-btn-badge" data-upd-badge style="display:none;"></span>
+              </button>
               <span id="net-status-pill" class="status-pill ${navigator.onLine ? 'online' : 'offline'}">
                 ● ${escHtml(navigator.onLine ? t(this.lang, 'online') : t(this.lang, 'offline'))}
               </span>
@@ -238,17 +474,34 @@ class PharmacyApp {
 
     document.body.classList.toggle('scroll-locked', this.mobileMenuOpen);
     document.getElementById('btn-mob-menu')?.addEventListener('click', () => toggleMenu(!this.mobileMenuOpen));
+    document.getElementById('btn-nav-back')?.addEventListener('click', () => this.goBack());
+    document.getElementById('btn-nav-forward')?.addEventListener('click', () => this.goForward());
+    document.getElementById('btn-nav-home')?.addEventListener('click', () => this.navigateTo('dashboard'));
     document.getElementById('mob-backdrop')?.addEventListener('click', () => toggleMenu(false));
     document.getElementById('btn-lang-switch')?.addEventListener('click', () => this.setLang(this.lang === 'ne' ? 'en' : 'ne'));
     document.getElementById('btn-logout')?.addEventListener('click', () => this.logout());
+    document.getElementById('btn-sidebar-update')?.addEventListener('click', () => {
+      toggleMenu(false);
+      openUpdateModal(this.lang);
+    });
+    document.getElementById('btn-topbar-update')?.addEventListener('click', () => openUpdateModal(this.lang));
+
+    this.stopUpdateBadge?.();
+    this.stopUpdateBadge = subscribeDesktopUpdateBadge((badge) => {
+      this.root.querySelectorAll<HTMLElement>('[data-upd-badge]').forEach((el) => {
+        if (badge) {
+          el.textContent = badge;
+          el.style.display = 'inline-flex';
+        } else {
+          el.textContent = '';
+          el.style.display = 'none';
+        }
+      });
+    });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.route = btn.dataset.nav!;
-        this.mobileMenuOpen = false;
-        document.body.classList.remove('scroll-locked');
-        window.scrollTo(0, 0);
-        this.render();
+        this.navigateTo(btn.dataset.nav!);
       });
     });
 
@@ -256,13 +509,7 @@ class PharmacyApp {
       lang: this.lang,
       settings: this.settings,
       user: this.currentUser,
-      navigate: (r) => {
-        this.route = r;
-        this.mobileMenuOpen = false;
-        document.body.classList.remove('scroll-locked');
-        window.scrollTo(0, 0);
-        this.render();
-      },
+      navigate: (r) => this.navigateTo(r),
       setLang: (l) => this.setLang(l),
       refreshSettings: async () => {
         await this.loadBootstrapData();
@@ -299,6 +546,9 @@ class PharmacyApp {
         break;
       case 'backup':
         await renderBackupView(host, ctx);
+        break;
+      case 'setup':
+        await renderAppSetupView(host, ctx);
         break;
       case 'users':
         await renderUsersView(host, ctx);

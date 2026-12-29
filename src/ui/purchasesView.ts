@@ -18,6 +18,11 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
   const { lang, user } = ctx;
   const cur = t(lang, 'currency');
   let activeTab: 'new_purchase' | 'history' | 'suppliers' = 'new_purchase';
+  let historyFilter: 'all' | 'cash' | 'credit' | 'partial' = 'all';
+  let paymentMode: 'cash' | 'credit' | 'partial' = 'cash';
+  let draftSupId = '';
+  let draftInvNo = '';
+  let draftPaidStr = '';
   let suppliers: Supplier[] = [];
   let medicines: Medicine[] = [];
   let purchases: Purchase[] = [];
@@ -163,6 +168,15 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
     if (activeTab === 'new_purchase') {
       const expDef = formatAdDate(new Date(Date.now() + 730 * 86400000));
       const grandTotal = roundMoney(draftItems.reduce((s, i) => s + i.lineTotal, 0));
+      const effPaid =
+        paymentMode === 'cash'
+          ? grandTotal
+          : paymentMode === 'credit'
+          ? 0
+          : draftPaidStr === ''
+          ? 0
+          : roundMoney(Math.max(0, Math.min(grandTotal, Number(draftPaidStr) || 0)));
+      const dueAmt = roundMoney(Math.max(0, grandTotal - effPaid));
 
       body.innerHTML = `
         <div class="grid" style="gap:12px;">
@@ -171,11 +185,45 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
               <div class="field"><label>Supplier *</label>
                 <select id="pe-sup" class="select">
                   <option value="">-- Select Supplier --</option>
-                  ${suppliers.map((s) => `<option value="${s.id}">${escHtml(s.name)} (${escHtml(s.phone)})</option>`).join('')}
+                  ${suppliers.map((s) => `<option value="${s.id}" ${draftSupId === s.id ? 'selected' : ''}>${escHtml(s.name)} (${escHtml(s.phone)})</option>`).join('')}
                 </select>
               </div>
-              <div class="field"><label>Purchase Invoice No. *</label><input id="pe-inv" class="input mono" placeholder="SUP-INV-001" /></div>
-              <div class="field"><label>Paid Now (Rs.)</label><input id="pe-paid" type="number" step="0.01" min="0" class="input" value="${grandTotal.toFixed(2)}" /></div>
+              <div class="field"><label>Purchase Invoice No. *</label><input id="pe-inv" class="input mono" value="${escHtml(draftInvNo)}" placeholder="SUP-INV-001" /></div>
+              <div class="field">
+                <label>${lang === 'ne' ? 'भुक्तानी प्रकार (Payment Mode)' : 'Payment Mode'}</label>
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+                  <button type="button" class="btn btn-sm ${paymentMode === 'cash' ? 'btn-primary' : 'btn-outline'}" data-pmode="cash">💵 ${lang === 'ne' ? 'नगद' : 'Cash'}</button>
+                  <button type="button" class="btn btn-sm ${paymentMode === 'credit' ? 'btn-primary' : 'btn-outline'}" data-pmode="credit">📋 ${lang === 'ne' ? 'उधारो' : 'Credit'}</button>
+                  <button type="button" class="btn btn-sm ${paymentMode === 'partial' ? 'btn-primary' : 'btn-outline'}" data-pmode="partial">🌗 ${lang === 'ne' ? 'आंशिक' : 'Partial'}</button>
+                </div>
+              </div>
+            </div>
+            <div class="card-pink" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:10px 12px;">
+              <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+                <div class="field" style="width:170px;">
+                  <label>${lang === 'ne' ? 'अहिले तिरेको (Paid Rs.)' : 'Paid Now (Rs.)'}</label>
+                  <input id="pe-paid" type="number" step="0.01" min="0" class="input tabular-nums" value="${effPaid.toFixed(2)}" ${paymentMode !== 'partial' ? 'readonly style="background:#f8fafc;"' : ''} />
+                </div>
+                <div>
+                  <div style="font-size:11px;color:#64748b;font-weight:700;">${lang === 'ne' ? 'सप्लायर बाँकी (Due)' : 'Due Balance'}</div>
+                  <div id="pe-due-val" class="tabular-nums" style="font-size:15px;font-weight:900;color:${dueAmt > 0 ? '#be123c' : '#047857'};">${cur} ${dueAmt.toFixed(2)}</div>
+                </div>
+              </div>
+              <span id="pe-mode-badge" class="badge ${paymentMode === 'cash' ? 'badge-green' : paymentMode === 'credit' ? 'badge-red' : 'badge-amber'}">
+                ${
+                  paymentMode === 'cash'
+                    ? lang === 'ne'
+                      ? 'CASH — पूरा नगद'
+                      : 'CASH — Paid in Full'
+                    : paymentMode === 'credit'
+                    ? lang === 'ne'
+                      ? 'CREDIT — पूरा उधारो (Supplier Due)'
+                      : 'CREDIT — Full Supplier Due'
+                    : lang === 'ne'
+                    ? 'PARTIAL — आंशिक भुक्तानी'
+                    : 'PARTIAL — Split Payment'
+                }
+              </span>
             </div>
             <div id="pe-date-host"></div>
           </div>
@@ -251,6 +299,32 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
         }
       );
 
+      body.querySelector('#pe-sup')?.addEventListener('change', (e) => {
+        draftSupId = (e.target as HTMLSelectElement).value;
+      });
+      body.querySelector('#pe-inv')?.addEventListener('input', (e) => {
+        draftInvNo = (e.target as HTMLInputElement).value;
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-pmode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          paymentMode = btn.dataset.pmode as typeof paymentMode;
+          if (paymentMode === 'cash') draftPaidStr = grandTotal.toFixed(2);
+          else if (paymentMode === 'credit') draftPaidStr = '0';
+          paint();
+        });
+      });
+      body.querySelector('#pe-paid')?.addEventListener('input', (e) => {
+        if (paymentMode !== 'partial') return;
+        draftPaidStr = (e.target as HTMLInputElement).value;
+        const paidNow = roundMoney(Math.max(0, Math.min(grandTotal, Number(draftPaidStr) || 0)));
+        const nextDue = roundMoney(Math.max(0, grandTotal - paidNow));
+        const dueEl = body.querySelector<HTMLElement>('#pe-due-val');
+        if (dueEl) {
+          dueEl.textContent = `${cur} ${nextDue.toFixed(2)}`;
+          dueEl.style.color = nextDue > 0 ? '#be123c' : '#047857';
+        }
+      });
+
       body.querySelector('#pi-med')?.addEventListener('change', (e) => {
         const m = medicines.find((x) => x.id === (e.target as HTMLSelectElement).value);
         if (m) {
@@ -313,7 +387,12 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
       body.querySelector('#pe-save')?.addEventListener('click', async () => {
         const supId = (body.querySelector('#pe-sup') as HTMLSelectElement).value;
         const invNo = (body.querySelector('#pe-inv') as HTMLInputElement).value.trim();
-        const paidAmt = Number((body.querySelector('#pe-paid') as HTMLInputElement).value) || 0;
+        const paidAmt =
+          paymentMode === 'cash'
+            ? grandTotal
+            : paymentMode === 'credit'
+            ? 0
+            : Math.max(0, Number((body.querySelector('#pe-paid') as HTMLInputElement).value) || 0);
         if (!supId || !invNo) {
           showToast('Select Supplier and enter Purchase Invoice Number', 'err');
           return;
@@ -326,10 +405,21 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
             dateBs: purDateBs,
             items: draftItems,
             paidAmount: paidAmt,
+            notes: paymentMode === 'credit' ? 'Credit purchase' : paymentMode === 'cash' ? 'Cash purchase' : 'Partial payment purchase',
             user,
           });
           draftItems = [];
-          showToast('Purchase saved & Medicine Batch Stock updated automatically!', 'ok');
+          draftInvNo = '';
+          draftPaidStr = '';
+          paymentMode = 'cash';
+          showToast(
+            paidAmt <= 0
+              ? 'Credit Purchase saved! Full amount added to Supplier Due.'
+              : paidAmt >= grandTotal
+              ? 'Cash Purchase saved & Stock updated!'
+              : 'Partial Purchase saved & Due updated!',
+            'ok'
+          );
           activeTab = 'history';
           await loadAll();
         } catch (err) {
@@ -340,32 +430,66 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
     }
 
     if (activeTab === 'history') {
+      const cashTotal = roundMoney(purchases.filter((p) => p.paymentStatus === 'paid').reduce((s, p) => s + p.grandTotal, 0));
+      const creditDueTotal = roundMoney(purchases.reduce((s, p) => s + p.dueAmount, 0));
+      const filteredPurchases = purchases.filter((p) => {
+        if (historyFilter === 'cash') return p.paymentStatus === 'paid';
+        if (historyFilter === 'credit') return p.paymentStatus === 'credit';
+        if (historyFilter === 'partial') return p.paymentStatus === 'partial';
+        return true;
+      });
       body.innerHTML = `
-        <div class="card table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Purchase Inv</th><th>Supplier</th><th>BS / AD Date</th><th>Items</th><th>Total</th><th>Paid</th><th>Due</th><th>Status</th></tr></thead>
-            <tbody>
-              ${
-                purchases.length === 0
-                  ? `<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:26px;">No purchases recorded yet</td></tr>`
-                  : purchases
-                      .map(
-                        (p) => `<tr>
-                          <td class="mono" style="font-weight:800;color:#be185d;">${escHtml(p.purchaseInvoiceNumber)}</td>
-                          <td><strong>${escHtml(p.supplierName)}</strong></td>
-                          <td class="tabular-nums">${escHtml(p.dateBs)} BS<div style="font-size:10.5px;color:#64748b;">${escHtml(p.dateAd)}</div></td>
-                          <td>${p.items.length} lines</td>
-                          <td class="tabular-nums"><strong>${cur} ${p.grandTotal.toFixed(2)}</strong></td>
-                          <td class="tabular-nums">${cur} ${p.paidAmount.toFixed(2)}</td>
-                          <td class="tabular-nums" style="color:${p.dueAmount > 0 ? '#be123c' : '#047857'};font-weight:700;">${cur} ${p.dueAmount.toFixed(2)}</td>
-                          <td><span class="badge ${p.paymentStatus === 'paid' ? 'badge-green' : 'badge-amber'}">${p.paymentStatus.toUpperCase()}</span></td>
-                        </tr>`
-                      )
-                      .join('')
-              }
-            </tbody>
-          </table>
+        <div class="grid" style="gap:10px;">
+          <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="btn btn-sm ${historyFilter === 'all' ? 'btn-primary' : 'btn-outline'}" data-pf="all">All (${purchases.length})</button>
+              <button type="button" class="btn btn-sm ${historyFilter === 'cash' ? 'btn-primary' : 'btn-outline'}" data-pf="cash">💵 Cash</button>
+              <button type="button" class="btn btn-sm ${historyFilter === 'credit' ? 'btn-primary' : 'btn-outline'}" data-pf="credit">📋 Credit</button>
+              <button type="button" class="btn btn-sm ${historyFilter === 'partial' ? 'btn-primary' : 'btn-outline'}" data-pf="partial">🌗 Partial</button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;" class="tabular-nums">
+              <span style="color:#047857;font-weight:800;">Cash Paid: ${cur} ${cashTotal.toFixed(2)}</span>
+              <span style="color:#be123c;font-weight:800;">Credit Due: ${cur} ${creditDueTotal.toFixed(2)}</span>
+            </div>
+          </div>
+          <div class="card table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Purchase Inv</th><th>Supplier</th><th>BS / AD Date</th><th>Items</th><th>Total</th><th>Paid</th><th>Due</th><th>Mode</th></tr></thead>
+              <tbody>
+                ${
+                  filteredPurchases.length === 0
+                    ? `<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:26px;">No purchases found</td></tr>`
+                    : filteredPurchases
+                        .map(
+                          (p) => `<tr>
+                            <td class="mono" style="font-weight:800;color:#be185d;">${escHtml(p.purchaseInvoiceNumber)}</td>
+                            <td><strong>${escHtml(p.supplierName)}</strong></td>
+                            <td class="tabular-nums">${escHtml(p.dateBs)} BS<div style="font-size:10.5px;color:#64748b;">${escHtml(p.dateAd)}</div></td>
+                            <td>${p.items.length} lines</td>
+                            <td class="tabular-nums"><strong>${cur} ${p.grandTotal.toFixed(2)}</strong></td>
+                            <td class="tabular-nums">${cur} ${p.paidAmount.toFixed(2)}</td>
+                            <td class="tabular-nums" style="color:${p.dueAmount > 0 ? '#be123c' : '#047857'};font-weight:700;">${cur} ${p.dueAmount.toFixed(2)}</td>
+                            <td><span class="badge ${
+                              p.paymentStatus === 'paid'
+                                ? 'badge-green'
+                                : p.paymentStatus === 'credit'
+                                ? 'badge-red'
+                                : 'badge-amber'
+                            }">${p.paymentStatus === 'paid' ? 'CASH' : p.paymentStatus.toUpperCase()}</span></td>
+                          </tr>`
+                        )
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
         </div>`;
+      body.querySelectorAll<HTMLButtonElement>('[data-pf]').forEach((b) => {
+        b.addEventListener('click', () => {
+          historyFilter = b.dataset.pf as typeof historyFilter;
+          paint();
+        });
+      });
       return;
     }
 

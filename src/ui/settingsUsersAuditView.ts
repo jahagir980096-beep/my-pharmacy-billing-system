@@ -5,6 +5,7 @@ import { generateId, generateSalt, hashSecret } from '../utils/crypto';
 import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { openModal, showToast, type AppContext } from './helpers';
 import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
+import { mountUpdatePanel } from './updatePanel';
 
 // 1. SHOP SETTINGS & PRINTER CONFIGURATION
 export async function renderSettingsView(container: HTMLElement, ctx: AppContext): Promise<void> {
@@ -21,21 +22,7 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
         <button type="submit" class="btn btn-primary">💾 ${lang === 'ne' ? 'सेटिङ सेभ गर्नुहोस्' : 'Save Settings'}</button>
       </div>
 
-      ${
-        window.pharmacyDesktop?.isDesktop
-          ? `<div class="card" style="display:grid;gap:10px;">
-              <div>
-                <strong style="font-size:14px;color:#831843;">${lang === 'ne' ? '४. एप अपडेट' : '4. App Updates'}</strong>
-                <div id="app-update-version" style="font-size:12px;color:#64748b;margin-top:4px;">${lang === 'ne' ? 'संस्करण जाँच हुँदैछ…' : 'Checking app version…'}</div>
-                <div style="font-size:12px;color:#64748b;margin-top:4px;">${lang === 'ne' ? 'इन्टरनेट हुँदा अनलाइन जाँच गर्नुहोस्; इन्टरनेट नभए आधिकारिक अपडेट ZIP प्रयोग गर्नुहोस्।' : 'Check online when connected, or install an official update ZIP while offline.'}</div>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                <button type="button" id="app-update-check" class="btn btn-soft">${lang === 'ne' ? '🌐 अनलाइन अपडेट जाँच' : '🌐 Check online updates'}</button>
-                <button type="button" id="app-update-zip" class="btn btn-outline">${lang === 'ne' ? '📦 अपडेट ZIP बाट इन्स्टल' : '📦 Install update from ZIP'}</button>
-              </div>
-            </div>`
-          : ''
-      }
+      <div id="ss-update-host"></div>
 
       <div class="card grid" style="gap:12px;">
         <strong style="font-size:13.5px;color:#831843;">1. Pharmacy & Registration Details</strong>
@@ -132,6 +119,16 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ss-shbat" ${form.printer.showBatchExpiry ? 'checked' : ''} style="accent-color:#db2777;" /> Show Batch & Expiry on Bill</label>
         </div>
       </div>
+
+      <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+        <div>
+          <strong style="font-size:14px;color:#831843;">ℹ️ ${lang === 'ne' ? 'एपको बारेमा (About)' : 'About'}</strong>
+          <div style="font-size:13px;color:#334155;margin-top:4px;">
+            ${lang === 'ne' ? 'बनाउने:' : 'Created by'} <strong>Jahagir</strong>
+          </div>
+        </div>
+        <a href="tel:+9779800961009" class="btn btn-soft btn-sm mono" style="text-decoration:none;">📞 +9779800961009</a>
+      </div>
     </form>`;
 
   mountNepalAddressPicker(container.querySelector('#ss-addr-host') as HTMLElement, form.address, lang, (a) => {
@@ -148,80 +145,11 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
     }
   );
 
-  const desktopApi = window.pharmacyDesktop;
-  if (desktopApi?.isDesktop) {
-    const updateLabel = container.querySelector<HTMLElement>('#app-update-version');
-    const checkButton = container.querySelector<HTMLButtonElement>('#app-update-check');
-    const zipButton = container.querySelector<HTMLButtonElement>('#app-update-zip');
-    const renderUpdateStatus = (status: DesktopUpdateStatus) => {
-      if (!updateLabel || !container.isConnected) return;
-      const prefix = lang === 'ne' ? 'हालको संस्करण' : 'Current version';
-      const messages: Record<DesktopUpdateStatus['state'], string> = {
-        idle: lang === 'ne' ? 'अपडेट जाँच गर्न बटन थिच्नुहोस्।' : 'Select an update option.',
-        checking: lang === 'ne' ? 'अपडेट जाँच हुँदैछ…' : 'Checking for updates…',
-        current: lang === 'ne' ? 'एप अद्यावधिक छ।' : 'App is up to date.',
-        available: lang === 'ne' ? 'नयाँ अपडेट भेटियो; डाउनलोड हुँदैछ…' : `Update ${status.version} found; downloading…`,
-        downloading: lang === 'ne' ? `अपडेट डाउनलोड हुँदैछ: ${status.percent ?? 0}%` : `Downloading update: ${status.percent ?? 0}%`,
-        downloaded: lang === 'ne' ? 'अपडेट डाउनलोड भयो; एप पुनः सुरु हुँदैछ…' : 'Update downloaded; restarting…',
-        error: `${lang === 'ne' ? 'अपडेट असफल' : 'Update failed'}: ${status.message || 'Unknown error'}`,
-        'offline-installing': lang === 'ne' ? 'इन्स्टलर सुरु हुँदैछ; एप बन्द हुँदैछ…' : 'Starting installer; the app will close…',
-      };
-      updateLabel.textContent = `${prefix}: ${status.version || '—'} · ${messages[status.state]}`;
-    };
-    const stopListening = desktopApi.onUpdateStatus(renderUpdateStatus);
-    void desktopApi.getUpdateInfo().then((info) => {
-      if (!container.isConnected) {
-        stopListening();
-        return;
-      }
-      if (!info.isPackaged) {
-        if (updateLabel) updateLabel.textContent = lang === 'ne' ? 'अपडेट: प्याकेज गरिएको Windows एपमा मात्र उपलब्ध' : 'Updates are available only in the installed desktop app.';
-        if (checkButton) checkButton.disabled = true;
-        if (zipButton) zipButton.disabled = true;
-        return;
-      }
-      if (updateLabel) updateLabel.textContent = `${lang === 'ne' ? 'हालको संस्करण' : 'Current version'}: ${info.version}`;
-      renderUpdateStatus({ ...info.status, version: info.status.version || info.version });
-      if (!info.supportsOnlineUpdates && checkButton) checkButton.disabled = true;
-      if (!info.isWindows && zipButton) zipButton.disabled = true;
-    }).catch((err: unknown) => {
-      renderUpdateStatus({
-        state: 'error',
-        version: '',
-        message: err instanceof Error ? err.message : String(err),
-      });
-    });
-    checkButton?.addEventListener('click', async () => {
-      checkButton.disabled = true;
-      renderUpdateStatus({ state: 'checking', version: '' });
-      try {
-        await desktopApi.checkForUpdates();
-      } catch (err) {
-        renderUpdateStatus({
-          state: 'error',
-          version: '',
-          message: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        checkButton.disabled = false;
-      }
-    });
-    zipButton?.addEventListener('click', async () => {
-      zipButton.disabled = true;
-      try {
-        const result = await desktopApi.installUpdateFromZip();
-        if (!result.installed && container.isConnected && updateLabel) {
-          updateLabel.textContent = lang === 'ne' ? 'ZIP अपडेट रद्द गरियो।' : 'ZIP update cancelled.';
-        }
-      } catch (err) {
-        renderUpdateStatus({
-          state: 'error',
-          version: '',
-          message: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        zipButton.disabled = false;
-      }
+  const settingsUpdateHost = container.querySelector<HTMLElement>('#ss-update-host');
+  if (settingsUpdateHost) {
+    mountUpdatePanel(settingsUpdateHost, lang, {
+      title: lang === 'ne' ? '४. एप अपडेट' : '4. App Updates',
+      showDescription: true,
     });
   }
 

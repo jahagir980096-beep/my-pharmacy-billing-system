@@ -9,6 +9,15 @@ import { DatabaseSync } from 'node:sqlite';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+let APP_VERSION = '1.0.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+  if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+    APP_VERSION = pkg.version.trim();
+  }
+} catch {
+  // fallback to default
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -192,10 +201,54 @@ export function createPharmacyServer(options = {}) {
         const countRow = db.prepare('SELECT COUNT(*) as total FROM sync_records').get();
         return sendJson(res, 200, {
           ok: true,
+          version: APP_VERSION,
           service: 'MY PHARMACY BILLING SYSTEM - Local Network Main Server',
           serverDeviceId,
           recordsStored: countRow.total,
           timestamp: new Date().toISOString(),
+        });
+      }
+
+      // 1b. Latest Release Check (matches electron-builder.json GitHub publish repo)
+      if (req.method === 'GET' && pathname === '/api/update/latest') {
+        let latestVersion = APP_VERSION;
+        let releaseUrl = '';
+        let checkedOnline = false;
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3500);
+          try {
+            const ghRes = await fetch(
+              'https://api.github.com/repos/jahagir980096-beep/my-pharmacy-billing-system/releases/latest',
+              {
+                headers: {
+                  Accept: 'application/vnd.github+json',
+                  'User-Agent': 'my-pharmacy-billing-system',
+                },
+                signal: controller.signal,
+              }
+            );
+            if (ghRes.ok) {
+              const data = await ghRes.json();
+              const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim().replace(/^v/i, '') : '';
+              if (/^\d+\.\d+\.\d+/.test(tag)) {
+                latestVersion = tag;
+                releaseUrl = typeof data?.html_url === 'string' ? data.html_url : '';
+                checkedOnline = true;
+              }
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch {
+          // Offline or rate-limited — return local APP_VERSION gracefully
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          currentVersion: APP_VERSION,
+          latestVersion,
+          releaseUrl,
+          checkedOnline,
         });
       }
 
@@ -489,6 +542,136 @@ export function createPharmacyServer(options = {}) {
         } catch (err) {
           return sendJson(res, 502, { ok: false, error: `LAN Printer error: ${err.message}` });
         }
+      }
+
+      // 7b. Real-Time Auto Backup (Power-Fail-Safe Atomic JSON + Excel writes on disk)
+      const backupsDir = path.join(dataDir, 'backups');
+      const latestJsonPath = path.join(backupsDir, 'latest-backup.json');
+      const prevJsonPath = path.join(backupsDir, 'previous-backup.json');
+      const latestXlsxPath = path.join(backupsDir, 'latest-backup.xlsx');
+
+      const writeFileAtomic = (targetPath, content) => {
+        const tmpPath = `${targetPath}.tmp`;
+        const fd = fs.openSync(tmpPath, 'w');
+        try {
+          fs.writeFileSync(fd, content);
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(tmpPath, targetPath);
+      };
+
+      if (req.method === 'POST' && pathname === '/api/backup/realtime') {
+        const body = await readJsonBody(req, 25 * 1024 * 1024);
+        const { payload, excelBase64, label } = body || {};
+        if (!payload || typeof payload !== 'object' || !payload.datasets) {
+          return sendJson(res, 400, { ok: false, error: 'Valid backup payload required' });
+        }
+        if (!fs.existsSync(backupsDir)) fs.mkdirSync(backupsDir, { recursive: true });
+        const jsonText = JSON.stringify(payload);
+        // Rotate previous good backup before replacing latest (power-cut protection)
+        if (fs.existsSync(latestJsonPath)) {
+          try {
+            const existingRaw = fs.readFileSync(latestJsonPath, 'utf8');
+            JSON.parse(existingRaw);
+            writeFileAtomic(prevJsonPath, Buffer.from(existingRaw, 'utf8'));
+          } catch {
+            // keep existing previous-backup.json if latest was corrupt
+          }
+        }
+        writeFileAtomic(latestJsonPath, Buffer.from(jsonText, 'utf8'));
+        let xlsxBytes = 0;
+        if (typeof excelBase64 === 'string' && excelBase64.length > 0) {
+          const buf = Buffer.from(excelBase64, 'base64');
+          writeFileAtomic(latestXlsxPath, buf);
+          xlsxBytes = buf.length;
+        }
+        const counts = Object.fromEntries(
+          Object.entries(payload.datasets || {}).map(([k, v]) => [k, Array.isArray(v) ? v.length : 0])
+        );
+        const meta = {
+          backupName: label || payload.backupName || 'Auto_Realtime_Backup',
+          updatedAt: new Date().toISOString(),
+          dateBs: payload.dateBs || '',
+          dateAd: payload.dateAd || '',
+          counts,
+          jsonBytes: Buffer.byteLength(jsonText, 'utf8'),
+          xlsxBytes,
+          hasJson: true,
+          hasXlsx: xlsxBytes > 0 || fs.existsSync(latestXlsxPath),
+          atomicPowerSafe: true,
+        };
+        db.prepare('INSERT OR REPLACE INTO server_meta (key, value) VALUES (?, ?)').run(
+          'realtime_backup_meta',
+          JSON.stringify(meta)
+        );
+        return sendJson(res, 200, { ok: true, meta });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/backup/realtime') {
+        const includePayload = reqUrl.searchParams.get('metaOnly') !== '1';
+        const candidates = [latestJsonPath, prevJsonPath].filter((p) => fs.existsSync(p));
+        if (candidates.length === 0) {
+          return sendJson(res, 200, { ok: true, exists: false, meta: null, payload: null });
+        }
+        let meta = null;
+        try {
+          const row = db.prepare("SELECT value FROM server_meta WHERE key = 'realtime_backup_meta'").get();
+          if (row?.value) meta = JSON.parse(row.value);
+        } catch {
+          meta = null;
+        }
+        let payload = null;
+        let recoveredFromPrev = false;
+        if (includePayload) {
+          for (let i = 0; i < candidates.length; i++) {
+            try {
+              payload = JSON.parse(fs.readFileSync(candidates[i], 'utf8'));
+              recoveredFromPrev = candidates[i] === prevJsonPath;
+              break;
+            } catch {
+              // corrupted after sudden power loss — try previous backup
+            }
+          }
+          if (!payload) {
+            return sendJson(res, 200, { ok: true, exists: false, meta: null, payload: null });
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          exists: true,
+          recoveredFromPrev,
+          meta: meta || {
+            backupName: payload?.backupName || 'Auto_Realtime_Backup',
+            updatedAt: payload?.exportedAt || new Date().toISOString(),
+            dateBs: payload?.dateBs || '',
+            dateAd: payload?.dateAd || '',
+            hasJson: true,
+            hasXlsx: fs.existsSync(latestXlsxPath),
+            atomicPowerSafe: true,
+          },
+          payload,
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/backup/realtime/download') {
+        const kind = reqUrl.searchParams.get('type') === 'xlsx' ? 'xlsx' : 'json';
+        const targetPath = kind === 'xlsx' ? latestXlsxPath : latestJsonPath;
+        if (!fs.existsSync(targetPath)) {
+          return sendJson(res, 404, { ok: false, error: `No realtime ${kind.toUpperCase()} backup saved yet` });
+        }
+        const contentType =
+          kind === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'application/json; charset=utf-8';
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Disposition': `attachment; filename="MyPharmacy_Realtime_Backup.${kind}"`,
+          'Cache-Control': 'no-store',
+        });
+        fs.createReadStream(targetPath).pipe(res);
+        return;
       }
 
       // 8. Static SPA serving from dist/

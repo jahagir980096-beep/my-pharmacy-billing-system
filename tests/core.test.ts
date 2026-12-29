@@ -17,11 +17,18 @@ import {
 } from '../src/db/database';
 import { renderInvoiceHtml, buildEscPosBytes } from '../src/services/receiptRenderer';
 import {
+  ALL_BACKUP_DATASET_KEYS,
   buildBackupZipBytes,
+  buildFullBackupExcelBytes,
   buildXlsxBytes,
+  collectFullBackupData,
   extractZipArchive,
+  inspectBackupBytes,
   parseBackupBytes,
   restoreSelectedDatasets,
+  saveRealtimeAutoBackup,
+  tryAutoRestoreOnAppOpen,
+  unlockBackupFile,
 } from '../src/services/zipAndExcel';
 import { buildSimplePdfBytes, generateQrSvg } from '../src/services/pdfAndQr';
 import type { Medicine, MedicineBatch, Supplier, User } from '../src/types';
@@ -477,4 +484,187 @@ describe('6. Offline Romanized English -> Nepali Devanagari Transliteration', ()
     expect(romanizedToNepali('हिमालयन pharmacy')).toBe('हिमालयन फार्मेसी');
   });
 });
+
+describe('7. Named Password-Protected Backup & Exact Full Restore', () => {
+  test('saves backup name and password, encrypts payload, rejects wrong password, and restores identical data', async () => {
+    db.resetMemoryForTests();
+    const passSalt = generateSalt();
+    const passHash = await hashSecret('OwnerPass@2083', passSalt);
+    const pinSalt = generateSalt();
+    const pinHash = await hashSecret('4321', pinSalt);
+
+    const owner: User = {
+      id: 'usr_real_owner',
+      username: 'jahagir',
+      fullName: 'Jahagir Pharmacy Owner',
+      role: 'owner',
+      passwordHash: passHash,
+      passwordSalt: passSalt,
+      pinHash,
+      pinSalt,
+      active: true,
+      permissions: getRoleDefaultPermissions('owner'),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      version: 1,
+    };
+
+    const settings = {
+      ...createDefaultShopSettings(),
+      pharmacyName: 'Janata Care Pharmacy',
+      pharmacyNameNe: 'जनता केयर फार्मेसी',
+      ownerName: 'Jahagir',
+      panNumber: '601234567',
+      setupCompleted: true,
+    };
+
+    await db.put('shopSettings', settings);
+    await db.put('users', owner);
+    await db.put('calculatorHistory', {
+      id: 'calc_1',
+      expression: '100+250',
+      result: '350',
+      mode: 'standard',
+      createdAt: new Date().toISOString(),
+    });
+    await db.put('syncDevices', {
+      id: 'dev_1',
+      deviceId: 'DEV-01',
+      deviceName: 'Cashier Phone',
+      role: 'client',
+      ipAddress: '192.168.1.25',
+      serverUrl: 'http://192.168.1.10:8080',
+      status: 'connected',
+      pairedAt: new Date().toISOString(),
+    });
+
+    const { bytes, isProtected, backupName } = await buildBackupZipBytes({
+      backupName: 'Janata_Master_Backup',
+      password: 'BackupPassword#99',
+      createdByUser: owner.fullName,
+    });
+    expect(isProtected).toBe(true);
+    expect(backupName).toBe('Janata_Master_Backup');
+
+    // Confirm plaintext shop data is NOT leaked in encrypted ZIP entries
+    const rawZip = await extractZipArchive(bytes);
+    expect(rawZip['manifest.json']).toBeDefined();
+    expect(rawZip['encrypted_backup.bin']).toBeDefined();
+    expect(rawZip['medicines.json']).toBeUndefined();
+    expect(rawZip['users.json']).toBeUndefined();
+    expect(rawZip['encrypted_backup.bin']).not.toContain('Janata Care Pharmacy');
+
+    // Inspect metadata shows saved backup name & protected flag
+    const inspected = await inspectBackupBytes('test.zip', bytes);
+    expect(inspected.isProtected).toBe(true);
+    expect(inspected.backupName).toBe('Janata_Master_Backup');
+
+    // Wrong password must be rejected
+    let wrongErr = '';
+    try {
+      await unlockBackupFile(inspected, 'WrongPassword');
+    } catch (e) {
+      wrongErr = e instanceof Error ? e.message : String(e);
+    }
+    expect(wrongErr.toLowerCase()).toContain('invalid backup password');
+
+    // Correct password unlocks the exact payload
+    const unlocked = await unlockBackupFile(inspected, 'BackupPassword#99');
+    expect(unlocked.backupName).toBe('Janata_Master_Backup');
+
+    // Wipe entire database (simulates fresh install on new device)
+    for (const store of ['shopSettings', 'users', 'calculatorHistory', 'syncDevices'] as const) {
+      await db.clear(store);
+    }
+    expect((await db.getAll('users')).length).toBe(0);
+
+    // Restore ALL datasets from unlocked backup
+    await restoreSelectedDatasets({
+      payload: unlocked,
+      selectedKeys: ALL_BACKUP_DATASET_KEYS,
+      user: owner,
+      skipPreBackup: true,
+    });
+
+    // Verify exact same shop, password login, PIN login, calculator history & paired device
+    const restoredShop = await db.get('shopSettings', 'default');
+    expect(restoredShop?.pharmacyName).toBe('Janata Care Pharmacy');
+    expect(restoredShop?.pharmacyNameNe).toBe('जनता केयर फार्मेसी');
+    expect(restoredShop?.panNumber).toBe('601234567');
+
+    const restoredUsers = await db.getAll('users');
+    expect(restoredUsers.length).toBe(1);
+    const ru = restoredUsers[0];
+    expect(ru.username).toBe('jahagir');
+    expect(await verifySecret('OwnerPass@2083', ru.passwordSalt, ru.passwordHash)).toBe(true);
+    expect(await verifySecret('4321', ru.pinSalt!, ru.pinHash!)).toBe(true);
+    expect((await db.getAll('calculatorHistory')).length).toBe(1);
+    expect((await db.getAll('syncDevices')).length).toBe(1);
+  });
+});
+
+describe('8. Dual Excel+JSON Backup & Real-Time Auto-Restore on App Open', () => {
+  test('exports restorable .xlsx backup with _FullBackupData and auto-restores empty DB on startup', async () => {
+    await db.clear('users');
+    await db.clear('shopSettings');
+    const now = new Date().toISOString();
+    const passSalt = generateSalt();
+    const passHash = await hashSecret('ExcelPass#123', passSalt);
+    const owner: User = {
+      id: 'usr_rt_1',
+      username: 'jahagir',
+      fullName: 'Jahagir',
+      phone: '+9779800961009',
+      role: 'owner',
+      passwordSalt: passSalt,
+      passwordHash: passHash,
+      active: true,
+      permissions: getRoleDefaultPermissions('owner'),
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+    };
+    await db.put('users', owner);
+    await db.put('shopSettings', {
+      ...createDefaultShopSettings(),
+      pharmacyName: 'Jahagir Medicos',
+      pharmacyNameNe: 'जहागीर मेडिकोज',
+      setupCompleted: true,
+      updatedAt: now,
+      version: 1,
+    });
+
+    // Build & inspect restorable Excel backup
+    const fullData = await collectFullBackupData('Dual_Excel_Test');
+    const xlsxBytes = buildFullBackupExcelBytes(fullData);
+    const xlsxEntries = await extractZipArchive(xlsxBytes);
+    expect(xlsxEntries['xl/workbook.xml']).toContain('_FullBackupData');
+    expect(xlsxEntries['xl/workbook.xml']).toContain('Medicines');
+
+    const inspectedXlsx = await inspectBackupBytes('Dual_Excel_Test.xlsx', xlsxBytes);
+    expect(inspectedXlsx.isProtected).toBe(false);
+    expect(inspectedXlsx.payload?.backupName).toBe('Dual_Excel_Test');
+    expect(inspectedXlsx.payload?.datasets.users.length).toBe(1);
+
+    // Save real-time auto-backup snapshot
+    const saved = await saveRealtimeAutoBackup('manual');
+    expect(saved).toBe(true);
+
+    // Simulate clearing app DB (fresh app open)
+    await db.clear('users');
+    await db.clear('shopSettings');
+    expect((await db.getAll('users')).length).toBe(0);
+
+    // Auto-restore on app open recovers exact shop & user credentials
+    const autoRes = await tryAutoRestoreOnAppOpen();
+    expect(autoRes.restored).toBe(true);
+    const restoredShop = await db.get('shopSettings', 'default');
+    const restoredUsers = await db.getAll('users');
+    expect(restoredShop?.pharmacyName).toBe('Jahagir Medicos');
+    expect(restoredUsers.length).toBe(1);
+    expect(await verifySecret('ExcelPass#123', restoredUsers[0].passwordSalt, restoredUsers[0].passwordHash)).toBe(true);
+  });
+});
+
+
 

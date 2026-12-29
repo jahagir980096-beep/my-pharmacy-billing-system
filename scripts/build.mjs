@@ -20,11 +20,11 @@ execFileSync('bun', ['build', path.join(ROOT, 'src/main.ts'), '--outdir', DIST, 
 // Copy CSS
 fs.copyFileSync(path.join(ROOT, 'src/styles.css'), path.join(DIST, 'styles.css'));
 
-// Copy static public assets
+// Copy static public assets (supports nested subdirectories cleanly)
 const PUBLIC_DIR = path.join(ROOT, 'public');
 if (fs.existsSync(PUBLIC_DIR)) {
   for (const name of fs.readdirSync(PUBLIC_DIR)) {
-    fs.copyFileSync(path.join(PUBLIC_DIR, name), path.join(DIST, name));
+    fs.cpSync(path.join(PUBLIC_DIR, name), path.join(DIST, name), { recursive: true });
   }
 }
 

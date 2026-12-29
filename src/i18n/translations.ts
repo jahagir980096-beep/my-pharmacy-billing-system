@@ -121,6 +121,10 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     selectProvince: 'प्रदेश छान्नुहोस्',
     selectDistrict: 'जिल्ला छान्नुहोस्',
     selectLocalLevel: 'स्थानीय तह छान्नुहोस्',
+    appUpdate: 'एप अपडेट',
+    checkUpdate: 'अपडेट जाँच',
+    installZipUpdate: 'ZIP बाट अपडेट',
+    appSetup: 'एप सेटअप',
   },
   en: {
     appName: 'MY PHARMACY BILLING SYSTEM',
@@ -242,6 +246,10 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     selectProvince: 'Select Province',
     selectDistrict: 'Select District',
     selectLocalLevel: 'Select Local Level',
+    appUpdate: 'App Update',
+    checkUpdate: 'Check Update',
+    installZipUpdate: 'Install ZIP',
+    appSetup: 'App Setup',
   },
 };
 

@@ -1,4 +1,5 @@
 import { appendAuditLog, db, enqueueSyncRecord } from '../db/database';
+import { openBarcodeScannerModal } from '../services/barcodeScanner';
 import { escHtml } from '../services/receiptRenderer';
 import type { Medicine, MedicineBatch, Supplier } from '../types';
 import { daysUntilDate, formatAdDate } from '../utils/bsCalendar';
@@ -105,7 +106,8 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
           <div class="field"><label>Strength (mg, ml, etc.)</label><input id="mf-str" class="input" value="${escHtml(existing?.strength || '')}" placeholder="500 mg / 100 ml" /></div>
           <div class="field"><label>Barcode</label>
             <div style="display:flex;gap:5px;">
-              <input id="mf-bar" class="input mono" value="${escHtml(existing?.barcode || '')}" placeholder="Scan / Generate" />
+              <input id="mf-bar" class="input mono" value="${escHtml(existing?.barcode || '')}" placeholder="Scan / Generate" style="flex:1;min-width:0;" />
+              <button type="button" id="mf-scan-bar" class="btn btn-soft btn-sm" title="Scan Barcode">📷</button>
               <button type="button" id="mf-gen-bar" class="btn btn-soft btn-sm">Gen</button>
             </div>
           </div>
@@ -257,6 +259,17 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             if (hasStrip.checked) sp.value = String(roundMoney(boxVal / Math.max(1, Number(spb.value) || 1)));
             syncConversion();
           }
+        });
+
+        root.querySelector('#mf-scan-bar')?.addEventListener('click', () => {
+          openBarcodeScannerModal({
+            lang,
+            title: lang === 'ne' ? 'औषधि बारकोड स्क्यान' : 'Scan Medicine Barcode',
+            onDetected: (code) => {
+              (root.querySelector('#mf-bar') as HTMLInputElement).value = code;
+              showToast(`${lang === 'ne' ? 'बारकोड स्क्यान भयो' : 'Barcode scanned'}: ${code}`, 'ok');
+            },
+          });
         });
 
         root.querySelector('#mf-gen-bar')?.addEventListener('click', () => {
@@ -509,6 +522,7 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
               <th>Company / Type</th>
               <th>Box / Strip / Piece</th>
               <th>Prices (Rs.)</th>
+              <th>Item Profit</th>
               <th>Stock</th>
               <th>Rack / Flags</th>
               <th style="text-align:right;">Actions</th>
@@ -521,6 +535,19 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
                 const totalPcs = mb.reduce((s, b) => s + Math.max(0, b.totalPieces), 0);
                 const decomp = decomposeStockPieces(totalPcs, m);
                 const isLow = totalPcs <= m.minStockPieces;
+                const activeBatchWithStock = mb
+                  .filter((b) => b.totalPieces > 0)
+                  .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0];
+                const buyPerPc =
+                  activeBatchWithStock?.purchasePricePiece ||
+                  mb[0]?.purchasePricePiece ||
+                  m.purchasePricePiece ||
+                  0;
+                const profitPc = roundMoney(m.piecePrice - buyPerPc);
+                const marginPct = m.piecePrice > 0 ? roundMoney((profitPc / m.piecePrice) * 100) : 0;
+                const profitStrip = m.hasStrip ? roundMoney(m.stripPrice - buyPerPc * m.piecesPerStrip) : 0;
+                const profitBox = m.hasBox ? roundMoney(m.boxPrice - buyPerPc * m.piecesPerBox) : 0;
+                const profitColor = profitPc > 0 ? '#047857' : profitPc < 0 ? '#be123c' : '#64748b';
                 const hasExp = mb.some((b) => b.totalPieces > 0 && daysUntilDate(b.expiryDate, today) <= 0);
                 const hasNear = mb.some(
                   (b) =>
@@ -545,6 +572,18 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
                       ${m.hasBox ? `<span class="badge badge-pink">Box ${m.boxPrice}</span>` : ''}
                       ${m.hasStrip ? `<span class="badge badge-pink">Strip ${m.stripPrice}</span>` : ''}
                       <span class="badge" style="background:#f1f5f9;color:#334155;">${escHtml(m.baseUnitName)} ${m.piecePrice}</span>
+                    </div>
+                  </td>
+                  <td class="tabular-nums">
+                    <div style="font-weight:800;font-size:12px;color:${profitColor};">
+                      ${buyPerPc > 0 ? `${profitPc >= 0 ? '+' : ''}${profitPc.toFixed(2)}/${escHtml(m.baseUnitName)} (${marginPct.toFixed(1)}%)` : '—'}
+                    </div>
+                    <div style="font-size:10.5px;color:#64748b;margin-top:2px;">
+                      ${
+                        buyPerPc > 0
+                          ? `Buy ${buyPerPc.toFixed(2)}${m.hasStrip ? ` • Strip ${profitStrip >= 0 ? '+' : ''}${profitStrip.toFixed(2)}` : ''}${m.hasBox ? ` • Box ${profitBox >= 0 ? '+' : ''}${profitBox.toFixed(2)}` : ''}`
+                          : 'Set purchase cost'
+                      }
                     </div>
                   </td>
                   <td>
