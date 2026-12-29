@@ -97,8 +97,13 @@ jobs:
             gh release upload $tag $asset.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $releaseId = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq .id
+          $releaseResponse = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = $releaseResponse | ConvertFrom-Json |
+            Where-Object { $_.tag_name -eq $tag -and $_.draft } |
+            Select-Object -First 1
+          if (-not $release) { throw "Draft release for $tag was not found." }
+          $releaseId = $release.id
           gh api --method PATCH "repos/$env:GITHUB_REPOSITORY/releases/$releaseId" -F draft=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         env:
