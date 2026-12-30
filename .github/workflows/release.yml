@@ -10,20 +10,24 @@ permissions:
   contents: write
 
 jobs:
-  calculate-version:
+  prepare-release:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.value }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Calculate next patch version
+      - name: Calculate next patch version and create draft release
         id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          node -e '
+          set -euo pipefail
+          NEXT=$(node -e '
             const fs = require("node:fs");
             const { execSync } = require("node:child_process");
             const parseVer = (v) => v.split(".").map((n) => parseInt(n, 10) || 0);
@@ -45,13 +49,20 @@ jobs:
               if (cmp(tv, latest) > 0) latest = tv;
             }
             const [maj, min, pat] = parseVer(latest);
-            const next = `${maj}.${min}.${pat + 1}`;
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `value=${next}\n`);
-            console.log("Next release version:", next);
-          '
+            console.log(`${maj}.${min}.${pat + 1}`);
+          ')
+          TAG="v${NEXT}"
+          echo "value=${NEXT}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Next release version: ${NEXT} (${TAG})"
+          git tag "$TAG"
+          git push origin "$TAG"
+          gh release create "$TAG" --draft \
+            --title "MY PHARMACY BILLING SYSTEM ${TAG}" \
+            --notes "Automatic release ${TAG}: Windows Setup installer (.exe), offline update (.zip), and Android mobile app (.apk) with Wi-Fi SQLite QR Sync."
 
   build-windows:
-    needs: calculate-version
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -87,7 +98,7 @@ jobs:
           npm version $env:APP_VERSION --no-git-tag-version --allow-same-version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         env:
-          APP_VERSION: ${{ needs.calculate-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
 
       - name: Build Windows Setup installer (NSIS only)
         shell: pwsh
@@ -97,8 +108,11 @@ jobs:
           npx electron-builder --win nsis --publish never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package offline update ZIP
+      - name: Package offline update ZIP & upload Windows assets directly to Release
         shell: pwsh
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $latestContent = Get-Content "release/latest.yml" -Raw
           $pathMatch = [regex]::Match($latestContent, '(?m)^path:\s*[''"]?([^''"\r\n]+)')
@@ -115,19 +129,15 @@ jobs:
           $zip = Join-Path $installer.DirectoryName "my-pharmacy-billing-system-update.zip"
           Compress-Archive -LiteralPath $installer.FullName -DestinationPath $zip -Force
 
-      - name: Upload Windows assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-assets
-          path: |
-            release/latest.yml
-            release/*.exe
-            release/*.blockmap
-            release/*.zip
-          if-no-files-found: error
+          $files = @("release/latest.yml")
+          $files += (Get-ChildItem release -Filter "*.exe" | ForEach-Object { $_.FullName })
+          $files += (Get-ChildItem release -Filter "*.blockmap" | ForEach-Object { $_.FullName })
+          $files += (Get-ChildItem release -Filter "*.zip" | ForEach-Object { $_.FullName })
+          gh release upload $env:TAG @files --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   build-android:
-    needs: calculate-version
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -159,14 +169,14 @@ jobs:
 
       - name: Set release package version & build web bundle
         env:
-          APP_VERSION: ${{ needs.calculate-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           npm version "$APP_VERSION" --no-git-tag-version --allow-same-version
           npm run build
 
       - name: Prepare Capacitor Android project (Wi-Fi LAN HTTP + Camera QR permissions)
         env:
-          APP_VERSION: ${{ needs.calculate-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           npm install --no-save --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           if [ ! -d "android" ]; then
@@ -211,65 +221,29 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Collect APK artifact
+      - name: Upload Android APK directly to GitHub Release (no Actions Artifact quota used)
         env:
-          APP_VERSION: ${{ needs.calculate-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p release-android
-          cp android/app/build/outputs/apk/debug/app-debug.apk "release-android/MY-PHARMACY-BILLING-SYSTEM-${APP_VERSION}.apk"
-          ls -lh release-android/
-
-      - name: Upload Android assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-assets
-          path: release-android/*.apk
-          if-no-files-found: error
+          APK="release-android/MY-PHARMACY-BILLING-SYSTEM-${APP_VERSION}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK"
+          ls -lh "$APK"
+          gh release upload "$TAG" "$APK" --clobber
 
   publish-release:
-    needs: [calculate-version, build-windows, build-android]
+    needs: [prepare-release, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Download Windows assets
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-assets
-          path: release-assets
-
-      - name: Download Android assets
-        uses: actions/download-artifact@v4
-        with:
-          name: android-assets
-          path: release-assets
-
-      - name: Create and publish GitHub Release
+      - name: Publish GitHub Release
         env:
-          APP_VERSION: ${{ needs.calculate-version.outputs.version }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          TAG="v${APP_VERSION}"
-          ls -lh release-assets/
-
-          test -f release-assets/latest.yml
-          ls release-assets/*Setup*.exe >/dev/null
-          ls release-assets/*.zip >/dev/null
-          ls release-assets/*.apk >/dev/null
-
-          git tag "$TAG"
-          git push origin "$TAG"
-
-          gh release create "$TAG" --draft \
-            --title "MY PHARMACY BILLING SYSTEM ${TAG}" \
-            --notes "Automatic release ${TAG}: Windows Setup installer (.exe), offline update (.zip), and Android mobile app (.apk) with Wi-Fi SQLite QR Sync."
-
-          for f in release-assets/*; do
-            gh release upload "$TAG" "$f"
-          done
-
           gh release edit "$TAG" --draft=false
+          gh release view "$TAG"
