@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MY PHARMACY — Admin License Key Generator (1 Key = 1 Device)</title>
+  <style>
+    :root {
+      --pink-50: #fdf2f8;
+      --pink-100: #fce7f3;
+      --pink-200: #fbcfe8;
+      --pink-500: #ec4899;
+      --pink-600: #db2777;
+      --pink-700: #be185d;
+      --ink: #1f2937;
+      --muted: #6b7280;
+      --border: #f3d1e3;
+      --ok-bg: #ecfdf5;
+      --ok-fg: #047857;
+      --err-bg: #fef2f2;
+      --err-fg: #b91c1c;
+      --warn-bg: #fffbeb;
+      --warn-fg: #b45309;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background: linear-gradient(160deg, #fff5fa 0%, #ffffff 55%, #fdf2f8 100%);
+      color: var(--ink);
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .header {
+      background: linear-gradient(135deg, var(--pink-600), var(--pink-700));
+      color: #fff;
+      border-radius: 16px;
+      padding: 20px 22px;
+      box-shadow: 0 10px 24px rgba(219, 39, 119, 0.22);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .header h1 { margin: 0; font-size: 20px; }
+    .header p { margin: 4px 0 0; font-size: 13px; opacity: 0.92; }
+    .pill {
+      background: rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-top: 16px;
+      box-shadow: 0 4px 14px rgba(190, 24, 93, 0.06);
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      color: var(--pink-700);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      color: #4b5563;
+      margin-bottom: 5px;
+    }
+    input, select, textarea {
+      width: 100%;
+      font-size: 16px;
+      padding: 10px 12px;
+      border: 1.5px solid #e5cfe0;
+      border-radius: 10px;
+      background: #fff;
+      color: var(--ink);
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--pink-500);
+      box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.15);
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn-primary { background: linear-gradient(135deg, var(--pink-500), var(--pink-600)); color: #fff; }
+    .btn-primary:hover { filter: brightness(1.05); }
+    .btn-soft { background: var(--pink-50); color: var(--pink-700); border: 1px solid var(--pink-200); }
+    .btn-wa { background: #16a34a; color: #fff; }
+    .btn-danger { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    .status {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .status.ok { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid #a7f3d0; }
+    .status.err { background: var(--err-bg); color: var(--err-fg); border: 1px solid #fecaca; }
+    .status.warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid #fde68a; }
+    .key-box {
+      background: #fdf2f8;
+      border: 2px dashed var(--pink-500);
+      border-radius: 12px;
+      padding: 14px;
+      word-break: break-all;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #831843;
+      margin: 10px 0;
+    }
+    .plan-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 4px;
+    }
+    .plan-btn {
+      border: 2px solid var(--pink-200);
+      background: #fff;
+      border-radius: 12px;
+      padding: 12px 10px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .plan-btn.active {
+      border-color: var(--pink-600);
+      background: var(--pink-50);
+      box-shadow: 0 4px 12px rgba(219, 39, 119, 0.14);
+    }
+    .plan-btn strong { display: block; font-size: 15px; color: var(--pink-700); }
+    .plan-btn span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid #f3e8ef; text-align: left; }
+    th { color: var(--pink-700); font-weight: 700; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .hidden { display: none; }
+    @media (max-width: 600px) {
+      .plan-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>🔐 MY PHARMACY — Owner Key Generator</h1>
+        <p>100% Offline Ed25519 Device-Locked License Issuer (1 Key = 1 Device ONLY) • Owner: Jahagir (+9779800961009)</p>
+      </div>
+      <div class="pill">Offline Ready • Zero Server</div>
+    </div>
+
+    <!-- Step 1: Owner Master Private Key -->
+    <div class="card">
+      <h2>
+        <span>1. Owner Master Private Key (आफ्नो गोप्य मास्टर की)</span>
+        <span id="pk-badge" class="muted">Not loaded</span>
+      </h2>
+      <div class="row">
+        <input id="inp-priv" type="password" class="mono" placeholder="Paste your 64-character hex Master Private Key here..." autocomplete="off" style="flex:1;min-width:240px;" />
+        <button type="button" id="btn-toggle-priv" class="btn btn-soft">Show</button>
+        <button type="button" id="btn-save-priv" class="btn btn-primary">Save Locally</button>
+        <button type="button" id="btn-clear-priv" class="btn btn-danger btn-sm">Clear</button>
+      </div>
+      <div id="pk-status" class="status warn">
+        ⚠️ Security Note: The Master Private Key is NEVER stored in GitHub. Paste it once here — it stays ONLY inside this browser's localStorage on your own phone/PC.
+      </div>
+    </div>
+
+    <!-- Step 2: Generate Customer Key -->
+    <div class="card">
+      <h2><span>2. Generate Device-Locked Key (ग्राहकको लागि नयाँ की बनाउनुहोस्)</span></h2>
+      <div class="grid">
+        <div>
+          <label for="inp-device">Customer Device Code (ग्राहकले पठाएको Device Code) *</label>
+          <input id="inp-device" class="mono" placeholder="e.g. MP-8A4F-29C1" autocomplete="off" />
+        </div>
+        <div>
+          <label for="inp-customer">Pharmacy / Customer Name (पसलको नाम - Optional)</label>
+          <input id="inp-customer" placeholder="e.g. Shree Ganesh Pharmacy" maxlength="40" />
+        </div>
+        <div>
+          <label for="inp-phone">Customer WhatsApp Number (Optional)</label>
+          <input id="inp-phone" placeholder="e.g. 98XXXXXXXX" />
+        </div>
+      </div>
+
+      <div style="margin-top:14px;">
+        <label>Select Plan (प्लान छान्नुहोस्) *</label>
+        <div class="plan-grid" id="plan-grid">
+          <button type="button" class="plan-btn active" data-plan="1_month">
+            <strong>1 Month / १ महिना</strong>
+            <span>30 Days • Device Locked</span>
+          </button>
+          <button type="button" class="plan-btn" data-plan="1_year">
+            <strong>1 Year / १ वर्ष</strong>
+            <span>365 Days • Device Locked</span>
+          </button>
+          <button type="button" class="plan-btn" data-plan="unlimited">
+            <strong>Unlimited / अनलिमिटेड</strong>
+            <span>Lifetime • Device Locked</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:14px;">
+        <button type="button" id="btn-generate" class="btn btn-primary" style="flex:1;">✨ Generate 1-Device Activation Key</button>
+      </div>
+      <div id="gen-err" class="status err hidden"></div>
+
+      <div id="result-box" class="hidden" style="margin-top:14px;">
+        <div class="status ok" id="result-meta"></div>
+        <div class="key-box mono" id="result-key"></div>
+        <div class="row">
+          <button type="button" id="btn-copy-key" class="btn btn-primary">📋 Copy Key</button>
+          <button type="button" id="btn-copy-msg" class="btn btn-soft">💬 Copy Nepali + EN Message</button>
+          <a id="btn-open-wa" href="#" target="_blank" rel="noopener" class="btn btn-wa" style="text-decoration:none;">📱 Send on WhatsApp</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 3: Verify Any Key -->
+    <div class="card">
+      <h2><span>3. Key Verifier (कुनै पनि की चेक गर्नुहोस्)</span></h2>
+      <div class="grid">
+        <div>
+          <label for="ver-device">Device Code</label>
+          <input id="ver-device" class="mono" placeholder="MP-XXXX-XXXX" />
+        </div>
+        <div>
+          <label for="ver-key">Activation Key (MPBS-...)</label>
+          <input id="ver-key" class="mono" placeholder="Paste MPBS-... key to inspect" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button type="button" id="btn-verify" class="btn btn-soft">🔍 Verify Signature & Device Lock</button>
+      </div>
+      <div id="ver-out" class="status hidden"></div>
+    </div>
+
+    <!-- Step 4: Local Issued History -->
+    <div class="card">
+      <h2>
+        <span>4. Issued Keys History (बनाइएका कीहरूको रेकर्ड)</span>
+        <button type="button" id="btn-clear-hist" class="btn btn-danger btn-sm">Clear History</button>
+      </h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Issued</th>
+              <th>Device Code</th>
+              <th>Customer</th>
+              <th>Plan</th>
+              <th>Expires</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="hist-body">
+            <tr><td colspan="6" class="muted">No keys generated yet on this browser.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Expected App Public Key embedded in src/utils/crypto.ts (PUBLIC — safe to verify against)
+    const EXPECTED_PUBLIC_KEY_HEX = 'ac7c88b9b7973c01bb371e28afb60853242780435e35e6cab408c4b6c528a7fe';
+    const STORAGE_PRIV = 'my_pharmacy_owner_ed25519_priv_v1';
+    const STORAGE_HIST = 'my_pharmacy_owner_issued_keys_v1';
+
+    const PLAN_META = {
+      '1_month': { label: '1 Month Plan (30 Days)', labelNe: '१ महिना प्लान (३० दिन)', shortCode: '1M', durationDays: 30 },
+      '1_year': { label: '1 Year Plan (365 Days)', labelNe: '१ वर्ष प्लान (३६५ दिन)', shortCode: '1Y', durationDays: 365 },
+      unlimited: { label: 'Unlimited Lifetime Plan', labelNe: 'अनलिमिटेड (आजीवन प्लान)', shortCode: 'UNL', durationDays: null },
+    };
+
+    // === Pure JS RFC 8032 Ed25519 (identical to src/utils/ed25519.ts) ===
+    const SHA512_K = [
+      0x428a2f98d728ae22n, 0x7137449123ef65cdn, 0xb5c0fbcfec4d3b2fn, 0xe9b5dba58189dbbcn,
+      0x3956c25bf348b538n, 0x59f111f1b605d019n, 0x923f82a4af194f9bn, 0xab1c5ed5da6d8118n,
+      0xd807aa98a3030242n, 0x12835b0145706fben, 0x243185be4ee4b28cn, 0x550c7dc3d5ffb4e2n,
+      0x72be5d74f27b896fn, 0x80deb1fe3b1696b1n, 0x9bdc06a725c71235n, 0xc19bf174cf692694n,
+      0xe49b69c19ef14ad2n, 0xefbe4786384f25e3n, 0x0fc19dc68b8cd5b5n, 0x240ca1cc77ac9c65n,
+      0x2de92c6f592b0275n, 0x4a7484aa6ea6e483n, 0x5cb0a9dcbd41fbd4n, 0x76f988da831153b5n,
+      0x983e5152ee66dfabn, 0xa831c66d2db43210n, 0xb00327c898fb213fn, 0xbf597fc7beef0ee4n,
+      0xc6e00bf33da88fc2n, 0xd5a79147930aa725n, 0x06ca6351e003826fn, 0x142929670a0e6e70n,
+      0x27b70a8546d22ffcn, 0x2e1b21385c26c926n, 0x4d2c6dfc5ac42aedn, 0x53380d139d95b3dfn,
+      0x650a73548baf63den, 0x766a0abb3c77b2a8n, 0x81c2c92e47edaee6n, 0x92722c851482353bn,
+      0xa2bfe8a14cf10364n, 0xa81a664bbc423001n, 0xc24b8b70d0f89791n, 0xc76c51a30654be30n,
+      0xd192e819d6ef5218n, 0xd69906245565a910n, 0xf40e35855771202an, 0x106aa07032bbd1b8n,
+      0x19a4c116b8d2d0c8n, 0x1e376c085141ab53n, 0x2748774cdf8eeb99n, 0x34b0bcb5e19b48a8n,
+      0x391c0cb3c5c95a63n, 0x4ed8aa4ae3418acbn, 0x5b9cca4f7763e373n, 0x682e6ff3d6b2b8a3n,
+      0x748f82ee5defb2fcn, 0x78a5636f43172f60n, 0x84c87814a1f0ab72n, 0x8cc702081a6439ecn,
+      0x90befffa23631e28n, 0xa4506cebde82bde9n, 0xbef9a3f7b2c67915n, 0xc67178f2e372532bn,
+      0xca273eceea26619cn, 0xd186b8c721c0c207n, 0xeada7dd6cde0eb1en, 0xf57d4f7fee6ed178n,
+      0x06f067aa72176fban, 0x0a637dc5a2c898a6n, 0x113f9804bef90daen, 0x1b710b35131c471bn,
+      0x28db77f523047d84n, 0x32caab7b40c72493n, 0x3c9ebe0a15c9bebcn, 0x431d67c49c100d4cn,
+      0x4cc5d4becb3e42b6n, 0x597f299cfc657e2an, 0x5fcb6fab3ad6faecn, 0x6c44198c4a475817n,
+    ];
+    const MASK64 = 0xffffffffffffffffn;
+    const rotr64 = (x, n) => ((x >> n) | (x << (64n - n))) & MASK64;
+
+    function sha512(msg) {
+      const len = msg.length;
+      const bitLen = BigInt(len) * 8n;
+      const padLen = Math.ceil((len + 17) / 128) * 128;
+      const padded = new Uint8Array(padLen);
+      padded.set(msg);
+      padded[len] = 0x80;
+      const view = new DataView(padded.buffer);
+      view.setBigUint64(padLen - 16, bitLen >> 64n, false);
+      view.setBigUint64(padLen - 8, bitLen & MASK64, false);
+      let h0 = 0x6a09e667f3bcc908n, h1 = 0xbb67ae8584caa73bn, h2 = 0x3c6ef372fe94f82bn, h3 = 0xa54ff53a5f1d36f1n;
+      let h4 = 0x510e527fade682d1n, h5 = 0x9b05688c2b3e6c1fn, h6 = 0x1f83d9abfb41bd6bn, h7 = 0x5be0cd19137e2179n;
+      const w = new Array(80);
+      for (let off = 0; off < padLen; off += 128) {
+        for (let i = 0; i < 16; i++) w[i] = view.getBigUint64(off + i * 8, false);
+        for (let i = 16; i < 80; i++) {
+          const s0 = rotr64(w[i - 15], 1n) ^ rotr64(w[i - 15], 8n) ^ (w[i - 15] >> 7n);
+          const s1 = rotr64(w[i - 2], 19n) ^ rotr64(w[i - 2], 61n) ^ (w[i - 2] >> 6n);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & MASK64;
+        }
+        let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+        for (let i = 0; i < 80; i++) {
+          const S1 = rotr64(e, 14n) ^ rotr64(e, 18n) ^ rotr64(e, 41n);
+          const ch = (e & f) ^ (~e & g);
+          const t1 = (h + S1 + ch + SHA512_K[i] + w[i]) & MASK64;
+          const S0 = rotr64(a, 28n) ^ rotr64(a, 34n) ^ rotr64(a, 39n);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const t2 = (S0 + maj) & MASK64;
+          h = g; g = f; f = e; e = (d + t1) & MASK64;
+          d = c; c = b; b = a; a = (t1 + t2) & MASK64;
+        }
+        h0 = (h0 + a) & MASK64; h1 = (h1 + b) & MASK64; h2 = (h2 + c) & MASK64; h3 = (h3 + d) & MASK64;
+        h4 = (h4 + e) & MASK64; h5 = (h5 + f) & MASK64; h6 = (h6 + g) & MASK64; h7 = (h7 + h) & MASK64;
+      }
+      const out = new Uint8Array(64);
+      const ov = new DataView(out.buffer);
+      ov.setBigUint64(0, h0, false); ov.setBigUint64(8, h1, false);
+      ov.setBigUint64(16, h2, false); ov.setBigUint64(24, h3, false);
+      ov.setBigUint64(32, h4, false); ov.setBigUint64(40, h5, false);
+      ov.setBigUint64(48, h6, false); ov.setBigUint64(56, h7, false);
+      return out;
+    }
+
+    const P = (1n << 255n) - 19n;
+    const L = (1n << 252n) + 27742317777372353535851937790883648493n;
+    const D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+    const I = 19681161376707505956807079304988542015446066515923890162744021073123829784752n;
+    const mod = (a, m = P) => { const r = a % m; return r >= 0n ? r : r + m; };
+    function modPow(base, exp, m = P) {
+      let result = 1n, b = mod(base, m), e = exp;
+      while (e > 0n) { if (e & 1n) result = (result * b) % m; b = (b * b) % m; e >>= 1n; }
+      return result;
+    }
+    const modInv = (a, m = P) => modPow(a, m - 2n, m);
+    const ZERO_POINT = { X: 0n, Y: 1n, Z: 1n, T: 0n };
+    const GY = mod(4n * modInv(5n));
+    const GX = (() => {
+      const y2 = mod(GY * GY);
+      const x2 = mod((y2 - 1n) * modInv(D * y2 + 1n));
+      let x = modPow(x2, (P + 3n) / 8n);
+      if (mod(x * x - x2) !== 0n) x = mod(x * I);
+      if (x % 2n !== 0n) x = P - x;
+      return x;
+    })();
+    const BASE_POINT = { X: GX, Y: GY, Z: 1n, T: mod(GX * GY) };
+
+    function pointAdd(p1, p2) {
+      const A = mod((p1.Y - p1.X) * (p2.Y - p2.X));
+      const B = mod((p1.Y + p1.X) * (p2.Y + p2.X));
+      const C = mod(2n * D * p1.T * p2.T);
+      const D2 = mod(2n * p1.Z * p2.Z);
+      const E = mod(B - A), F = mod(D2 - C), G = mod(D2 + C), H = mod(B + A);
+      return { X: mod(E * F), Y: mod(G * H), Z: mod(F * G), T: mod(E * H) };
+    }
+    function pointMul(p, scalar) {
+      let q = ZERO_POINT, n = p, s = scalar;
+      while (s > 0n) { if (s & 1n) q = pointAdd(q, n); n = pointAdd(n, n); s >>= 1n; }
+      return q;
+    }
+    function bytesToBigIntLE(bytes) {
+      let res = 0n;
+      for (let i = bytes.length - 1; i >= 0; i--) res = (res << 8n) | BigInt(bytes[i]);
+      return res;
+    }
+    function bigIntToBytesLE(n, length = 32) {
+      const out = new Uint8Array(length);
+      let v = n;
+      for (let i = 0; i < length; i++) { out[i] = Number(v & 0xffn); v >>= 8n; }
+      return out;
+    }
+    function encodePoint(p) {
+      const zInv = modInv(p.Z);
+      const x = mod(p.X * zInv), y = mod(p.Y * zInv);
+      const out = bigIntToBytesLE(y, 32);
+      if (x & 1n) out[31] |= 0x80;
+      return out;
+    }
+    function decodePoint(bytes) {
+      if (bytes.length !== 32) return null;
+      const copy = new Uint8Array(bytes);
+      const xSign = (copy[31] >> 7) & 1;
+      copy[31] &= 0x7f;
+      const y = bytesToBigIntLE(copy);
+      if (y >= P) return null;
+      const y2 = mod(y * y), u = mod(y2 - 1n), v = mod(D * y2 + 1n);
+      const v3 = mod(v * v * v), v7 = mod(v3 * v3 * v);
+      let x = mod(u * v3 * modPow(u * v7, (P - 5n) / 8n));
+      const vx2 = mod(v * x * x);
+      if (vx2 !== u) { if (vx2 === mod(-u)) x = mod(x * I); else return null; }
+      if (x === 0n && xSign === 1) return null;
+      if (Number(x & 1n) !== xSign) x = P - x;
+      return { X: x, Y: y, Z: 1n, T: mod(x * y) };
+    }
+    function concatBytes(...arrays) {
+      const out = new Uint8Array(arrays.reduce((s, a) => s + a.length, 0));
+      let off = 0;
+      for (const a of arrays) { out.set(a, off); off += a.length; }
+      return out;
+    }
+    function hexToBytes(hex) {
+      const clean = String(hex || '').trim().replace(/^0x/i, '');
+      if (!/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) throw new Error('Invalid hex');
+      const out = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      return out;
+    }
+    function bytesToHex(bytes) {
+      return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    function ed25519GetPublicKey(priv32) {
+      const h = sha512(priv32);
+      h[0] &= 248; h[31] &= 127; h[31] |= 64;
+      return encodePoint(pointMul(BASE_POINT, bytesToBigIntLE(h.subarray(0, 32))));
+    }
+    function ed25519Sign(message, priv32) {
+      const h = sha512(priv32);
+      h[0] &= 248; h[31] &= 127; h[31] |= 64;
+      const a = bytesToBigIntLE(h.subarray(0, 32));
+      const prefix = h.subarray(32, 64);
+      const A = encodePoint(pointMul(BASE_POINT, a));
+      const r = mod(bytesToBigIntLE(sha512(concatBytes(prefix, message))), L);
+      const R = encodePoint(pointMul(BASE_POINT, r));
+      const k = mod(bytesToBigIntLE(sha512(concatBytes(R, A, message))), L);
+      const S = mod(r + k * a, L);
+      return concatBytes(R, bigIntToBytesLE(S, 32));
+    }
+    function ed25519Verify(sig64, message, pub32) {
+      if (sig64.length !== 64 || pub32.length !== 32) return false;
+      const A = decodePoint(pub32);
+      const Rbytes = sig64.subarray(0, 32);
+      const R = decodePoint(Rbytes);
+      if (!A || !R) return false;
+      const S = bytesToBigIntLE(sig64.subarray(32, 64));
+      if (S >= L) return false;
+      const k = mod(bytesToBigIntLE(sha512(concatBytes(Rbytes, pub32, message))), L);
+      const left = encodePoint(pointMul(BASE_POINT, S));
+      const right = encodePoint(pointAdd(R, pointMul(A, k)));
+      for (let i = 0; i < 32; i++) if (left[i] !== right[i]) return false;
+      return true;
+    }
+
+    function toBase64Url(bytes) {
+      let s = '';
+      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    function fromBase64Url(str) {
+      const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+      const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    function toUtcDateString(ms = Date.now()) {
+      const dt = new Date(ms);
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    }
+    function addDaysToIsoDate(dateStr, days) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d + days));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    }
+
+    // === UI State & Handlers ===
+    let selectedPlan = '1_month';
+    let lastGenerated = null;
+
+    const inpPriv = document.getElementById('inp-priv');
+    const pkBadge = document.getElementById('pk-badge');
+    const pkStatus = document.getElementById('pk-status');
+    const inpDevice = document.getElementById('inp-device');
+    const inpCustomer = document.getElementById('inp-customer');
+    const inpPhone = document.getElementById('inp-phone');
+    const genErr = document.getElementById('gen-err');
+    const resultBox = document.getElementById('result-box');
+    const resultMeta = document.getElementById('result-meta');
+    const resultKey = document.getElementById('result-key');
+    const btnOpenWa = document.getElementById('btn-open-wa');
+
+    function validatePrivateKeyInput() {
+      const hex = inpPriv.value.trim();
+      if (!hex) {
+        pkBadge.textContent = 'Not loaded';
+        pkStatus.className = 'status warn';
+        pkStatus.textContent = '⚠️ Paste your 64-character Master Private Key above to start issuing keys.';
+        return null;
+      }
+      try {
+        const priv = hexToBytes(hex);
+        if (priv.length !== 32) throw new Error('Must be 64 hex chars (32 bytes)');
+        const pubHex = bytesToHex(ed25519GetPublicKey(priv));
+        if (pubHex !== EXPECTED_PUBLIC_KEY_HEX) {
+          pkBadge.textContent = '❌ Key Mismatch';
+          pkStatus.className = 'status err';
+          pkStatus.textContent = `❌ Private key does NOT match app Public Key! Derived: ${pubHex.slice(0, 16)}...`;
+          return null;
+        }
+        pkBadge.textContent = '✅ Verified Master Key';
+        pkStatus.className = 'status ok';
+        pkStatus.textContent = `✅ Master Private Key Verified! Matches MY PHARMACY App Public Key (${pubHex.slice(0, 16)}...). Ready to generate 1-Device keys.`;
+        return priv;
+      } catch (e) {
+        pkBadge.textContent = '❌ Invalid Format';
+        pkStatus.className = 'status err';
+        pkStatus.textContent = `❌ Invalid Private Key format: ${e.message}`;
+        return null;
+      }
+    }
+
+    function loadSavedPriv() {
+      try {
+        const saved = localStorage.getItem(STORAGE_PRIV);
+        if (saved) {
+          inpPriv.value = saved;
+          validatePrivateKeyInput();
+        }
+      } catch {}
+    }
+
+    document.getElementById('btn-toggle-priv').addEventListener('click', (e) => {
+      inpPriv.type = inpPriv.type === 'password' ? 'text' : 'password';
+      e.target.textContent = inpPriv.type === 'password' ? 'Show' : 'Hide';
+    });
+    inpPriv.addEventListener('input', validatePrivateKeyInput);
+    document.getElementById('btn-save-priv').addEventListener('click', () => {
+      const priv = validatePrivateKeyInput();
+      if (!priv) return;
+      localStorage.setItem(STORAGE_PRIV, inpPriv.value.trim());
+      pkStatus.textContent = '✅ Master Private Key saved securely in this browser only!';
+    });
+    document.getElementById('btn-clear-priv').addEventListener('click', () => {
+      localStorage.removeItem(STORAGE_PRIV);
+      inpPriv.value = '';
+      validatePrivateKeyInput();
+    });
+
+    document.querySelectorAll('#plan-grid .plan-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedPlan = btn.dataset.plan;
+        document.querySelectorAll('#plan-grid .plan-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    function buildWhatsAppMessage(item) {
+      const meta = PLAN_META[item.plan];
+      const expLine = item.expiresAt ? `Valid Until: ${item.expiresAt}` : 'Validity: Unlimited (Lifetime)';
+      return [
+        `🏥 *MY PHARMACY BILLING SYSTEM — Activation Key*`,
+        item.customer ? `Shop: ${item.customer}` : null,
+        `Device Code: *${item.deviceCode}*`,
+        `Plan: *${meta.label} / ${meta.labelNe}*`,
+        expLine,
+        ``,
+        `🔑 *Activation Key (Copy full text):*`,
+        item.licenseKey,
+        ``,
+        `📌 Note: यो Key यही Device (${item.deviceCode}) मा मात्र काम गर्छ। अरू फोन/कम्प्युटरमा चल्दैन।`,
+        `App को Settings → License → Renew / Activate Key मा गएर Paste गर्नुहोस्।`,
+        `— Jahagir (+9779800961009)`,
+      ].filter(Boolean).join('\n');
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function renderHistory() {
+      const tbody = document.getElementById('hist-body');
+      let list = [];
+      try { list = JSON.parse(localStorage.getItem(STORAGE_HIST) || '[]'); } catch {}
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="muted">No keys generated yet on this browser.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map((item, idx) => `
+        <tr>
+          <td>${escapeHtml(item.issuedAt)}</td>
+          <td class="mono"><strong>${escapeHtml(item.deviceCode)}</strong></td>
+          <td>${escapeHtml(item.customer || '-')}</td>
+          <td>${escapeHtml(PLAN_META[item.plan]?.shortCode || item.plan)}</td>
+          <td>${escapeHtml(item.expiresAt || 'Unlimited')}</td>
+          <td>
+            <button type="button" class="btn btn-soft btn-sm" data-copy-idx="${idx}">Copy Key</button>
+          </td>
+        </tr>
+      `).join('');
+      tbody.querySelectorAll('[data-copy-idx]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          const item = list[Number(b.dataset.copyIdx)];
+          if (!item) return;
+          await navigator.clipboard.writeText(item.licenseKey);
+          b.textContent = '✅ Copied';
+          setTimeout(() => (b.textContent = 'Copy Key'), 1500);
+        });
+      });
+    }
+
+    document.getElementById('btn-generate').addEventListener('click', () => {
+      genErr.classList.add('hidden');
+      const priv = validatePrivateKeyInput();
+      if (!priv) {
+        genErr.textContent = 'Please enter your valid Master Private Key in Step 1 first.';
+        genErr.classList.remove('hidden');
+        return;
+      }
+      const cleanDev = inpDevice.value.trim().toUpperCase();
+      if (!cleanDev || cleanDev.length < 6) {
+        genErr.textContent = 'Please enter a valid Customer Device Code (e.g. MP-8A4F-29C1).';
+        genErr.classList.remove('hidden');
+        return;
+      }
+      const meta = PLAN_META[selectedPlan];
+      const issuedAt = toUtcDateString();
+      const expiresAt = meta.durationDays === null ? null : addDaysToIsoDate(issuedAt, meta.durationDays);
+      const customer = inpCustomer.value.trim().slice(0, 40);
+      const payload = {
+        v: 1,
+        plan: selectedPlan,
+        deviceCode: cleanDev,
+        issuedAt,
+        expiresAt,
+        ...(customer ? { customer } : {}),
+      };
+      const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+      const sigBytes = ed25519Sign(payloadBytes, priv);
+      // Self-verify against App Public Key before outputting
+      if (!ed25519Verify(sigBytes, payloadBytes, hexToBytes(EXPECTED_PUBLIC_KEY_HEX))) {
+        genErr.textContent = 'Internal signature verification failed! Check your Master Private Key.';
+        genErr.classList.remove('hidden');
+        return;
+      }
+      const licenseKey = `MPBS-${meta.shortCode}-${toBase64Url(payloadBytes)}.${toBase64Url(sigBytes)}`;
+      lastGenerated = { ...payload, licenseKey, phone: inpPhone.value.trim() };
+
+      resultMeta.textContent = `✅ Generated & Verified! Locked strictly to Device ${cleanDev} • ${meta.label} • ${expiresAt ? 'Expires ' + expiresAt : 'Lifetime'}`;
+      resultKey.textContent = licenseKey;
+      const phoneClean = inpPhone.value.replace(/[^0-9]/g, '');
+      const waTarget = phoneClean ? (phoneClean.startsWith('977') ? phoneClean : '977' + phoneClean) : '';
+      const msg = buildWhatsAppMessage(lastGenerated);
+      btnOpenWa.href = waTarget
+        ? `https://wa.me/${waTarget}?text=${encodeURIComponent(msg)}`
+        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      resultBox.classList.remove('hidden');
+
+      let hist = [];
+      try { hist = JSON.parse(localStorage.getItem(STORAGE_HIST) || '[]'); } catch {}
+      hist.unshift(lastGenerated);
+      localStorage.setItem(STORAGE_HIST, JSON.stringify(hist.slice(0, 200)));
+      renderHistory();
+    });
+
+    document.getElementById('btn-copy-key').addEventListener('click', async (e) => {
+      if (!lastGenerated) return;
+      await navigator.clipboard.writeText(lastGenerated.licenseKey);
+      e.target.textContent = '✅ Key Copied!';
+      setTimeout(() => (e.target.textContent = '📋 Copy Key'), 1500);
+    });
+
+    document.getElementById('btn-copy-msg').addEventListener('click', async (e) => {
+      if (!lastGenerated) return;
+      await navigator.clipboard.writeText(buildWhatsAppMessage(lastGenerated));
+      e.target.textContent = '✅ Message Copied!';
+      setTimeout(() => (e.target.textContent = '💬 Copy Nepali + EN Message'), 1500);
+    });
+
+    document.getElementById('btn-verify').addEventListener('click', () => {
+      const out = document.getElementById('ver-out');
+      const key = document.getElementById('ver-key').value.trim().replace(/\s+/g, '');
+      const dev = document.getElementById('ver-device').value.trim().toUpperCase();
+      out.classList.remove('hidden');
+      try {
+        if (!key.startsWith('MPBS-')) throw new Error('Must start with MPBS-');
+        const dot = key.lastIndexOf('.');
+        const left = key.slice(0, dot);
+        const sigB64 = key.slice(dot + 1);
+        const d2 = left.indexOf('-', left.indexOf('-') + 1);
+        const payloadBytes = fromBase64Url(left.slice(d2 + 1));
+        const sigBytes = fromBase64Url(sigB64);
+        const validSig = ed25519Verify(sigBytes, payloadBytes, hexToBytes(EXPECTED_PUBLIC_KEY_HEX));
+        if (!validSig) {
+          out.className = 'status err';
+          out.textContent = '❌ INVALID SIGNATURE — Fake or tampered key!';
+          return;
+        }
+        const payload = JSON.parse(new TextDecoder().decode(payloadBytes));
+        if (dev && payload.deviceCode !== dev) {
+          out.className = 'status err';
+          out.textContent = `❌ WRONG DEVICE — Signature is genuine, but locked to ${payload.deviceCode} (cannot be used on ${dev}).`;
+          return;
+        }
+        out.className = 'status ok';
+        out.textContent = `✅ GENUINE KEY — Device: ${payload.deviceCode} | Plan: ${payload.plan} | Issued: ${payload.issuedAt} | Expires: ${payload.expiresAt || 'Unlimited'}${payload.customer ? ' | Customer: ' + payload.customer : ''}`;
+      } catch (e) {
+        out.className = 'status err';
+        out.textContent = `❌ Malformed key: ${e.message}`;
+      }
+    });
+
+    document.getElementById('btn-clear-hist').addEventListener('click', () => {
+      if (!confirm('Clear local issued key history from this browser?')) return;
+      localStorage.removeItem(STORAGE_HIST);
+      renderHistory();
+    });
+
+    loadSavedPriv();
+    renderHistory();
+  </script>
+</body>
+</html>

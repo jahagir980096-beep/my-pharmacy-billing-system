@@ -4,7 +4,23 @@ import { NEPAL_DISTRICTS, NEPAL_LOCAL_LEVELS, NEPAL_PROVINCES, getDistrictsByPro
 import { calculateSaleUnits, decomposeStockPieces, normalizeConversion } from '../src/utils/unitConversion';
 import { numberToEnglishWords, numberToNepaliWords } from '../src/utils/numberToWords';
 import { romanizedToNepali } from '../src/utils/nepaliTransliterate';
-import { hashSecret, verifySecret, generateSalt } from '../src/utils/crypto';
+import {
+  hashSecret,
+  verifySecret,
+  generateSalt,
+  createDeviceLicenseKey,
+  verifyDeviceLicenseKey,
+  LICENSE_PUBLIC_KEY_HEX,
+} from '../src/utils/crypto';
+import {
+  ed25519GetPublicKey,
+  ed25519Sign,
+  ed25519Verify,
+  bytesToHex,
+  hexToBytes,
+} from '../src/utils/ed25519';
+import { evaluateAppLicense, getOrInitDeviceLicense } from '../src/utils/licenseService';
+import nodeCrypto from 'node:crypto';
 import {
   cancelInvoiceTransaction,
   createDefaultShopSettings,
@@ -689,3 +705,120 @@ describe('9. Wi-Fi SQLite QR Code Pairing Parser', () => {
     expect(parseSyncQrData('not-a-qr')).toBeNull();
   });
 });
+
+describe('10. Ed25519 1-Key=1-Device Licensing & 1-Month Free Trial', () => {
+  test('pure-TS RFC 8032 Ed25519 cross-verifies 100% with Node native crypto', () => {
+    const { privateKey, publicKey } = nodeCrypto.generateKeyPairSync('ed25519');
+    const privSeed = privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32);
+    const expectedPub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
+
+    const derivedPub = ed25519GetPublicKey(new Uint8Array(privSeed));
+    expect(bytesToHex(derivedPub)).toBe(expectedPub.toString('hex'));
+
+    const msg = new TextEncoder().encode('MY-PHARMACY-DEVICE-LOCK-TEST-2083');
+    const sigTs = ed25519Sign(msg, new Uint8Array(privSeed));
+    expect(ed25519Verify(sigTs, msg, derivedPub)).toBe(true);
+    expect(nodeCrypto.verify(null, Buffer.from(msg), publicKey, Buffer.from(sigTs))).toBe(true);
+
+    // Reverse direction: signature created by Node native crypto must verify in pure-TS ed25519Verify
+    const sigNode = new Uint8Array(nodeCrypto.sign(null, Buffer.from(msg), privateKey));
+    expect(ed25519Verify(sigNode, msg, derivedPub)).toBe(true);
+
+    // Embedded production public key is valid 32-byte hex
+    expect(hexToBytes(LICENSE_PUBLIC_KEY_HEX).length).toBe(32);
+  });
+
+  test('enforces strict 1-Key = 1-Device lock, tamper rejection, and plan expiry', () => {
+    const { privateKey, publicKey } = nodeCrypto.generateKeyPairSync('ed25519');
+    const privHex = privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32).toString('hex');
+    const pubHex = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+
+    const { licenseKey: key1M } = createDeviceLicenseKey({
+      deviceCode: 'MP-AAAA-1111',
+      plan: '1_month',
+      privateKeyHex: privHex,
+      customer: 'Shree Ganesh Pharmacy',
+      issuedAtDate: '2026-12-30',
+    });
+    const { licenseKey: keyUnl } = createDeviceLicenseKey({
+      deviceCode: 'MP-AAAA-1111',
+      plan: 'unlimited',
+      privateKeyHex: privHex,
+      issuedAtDate: '2026-12-30',
+    });
+
+    const day1Ms = new Date('2026-12-31T10:00:00Z').getTime();
+    // Valid on Device A
+    const okA = verifyDeviceLicenseKey(key1M, 'MP-AAAA-1111', day1Ms, pubHex);
+    expect(okA.ok).toBe(true);
+    if (okA.ok) {
+      expect(okA.matched.plan).toBe('1_month');
+      expect(okA.matched.customer).toBe('Shree Ganesh Pharmacy');
+    }
+
+    // REJECTED on Device B (cannot share 1 key to 2 phones/PCs!)
+    const failB = verifyDeviceLicenseKey(key1M, 'MP-BBBB-2222', day1Ms, pubHex);
+    expect(failB.ok).toBe(false);
+    if (!failB.ok) expect(failB.code).toBe('WRONG_DEVICE');
+
+    // REJECTED if someone tampers with payload or signature
+    const parts = key1M.split('.');
+    const tampered = `${parts[0]}.${parts[1].slice(0, -2)}AA`;
+    const failTamper = verifyDeviceLicenseKey(tampered, 'MP-AAAA-1111', day1Ms, pubHex);
+    expect(failTamper.ok).toBe(false);
+    if (!failTamper.ok) expect(failTamper.code).toBe('INVALID_SIGNATURE');
+
+    // REJECTED after 30-day expiry
+    const day35Ms = new Date('2027-02-05T10:00:00Z').getTime();
+    const failExp = verifyDeviceLicenseKey(key1M, 'MP-AAAA-1111', day35Ms, pubHex);
+    expect(failExp.ok).toBe(false);
+    if (!failExp.ok) expect(failExp.code).toBe('EXPIRED');
+
+    // Unlimited key remains valid far in the future on Device A, still blocked on Device B
+    const year2035Ms = new Date('2035-01-01T00:00:00Z').getTime();
+    const okUnl = verifyDeviceLicenseKey(keyUnl, 'MP-AAAA-1111', year2035Ms, pubHex);
+    expect(okUnl.ok).toBe(true);
+    const failUnlB = verifyDeviceLicenseKey(keyUnl, 'MP-BBBB-2222', year2035Ms, pubHex);
+    expect(failUnlB.ok).toBe(false);
+  });
+
+  test('grants automatic 30-day Free Trial, locks on Day 31, blocks clock rollback, and excludes license from backups', async () => {
+    db.resetMemoryForTests();
+    const startMs = new Date('2026-12-30T12:00:00Z').getTime();
+
+    // Day 1: Automatic 1-Month (30-Day) Free Trial
+    const rec = await getOrInitDeviceLicense(startMs);
+    expect(rec.deviceCode).toMatch(/^MP-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+    const day1Eval = await evaluateAppLicense(startMs);
+    expect(day1Eval.allowed).toBe(true);
+    expect(day1Eval.expired).toBe(false);
+    expect(day1Eval.plan).toBe('free_trial');
+    expect(day1Eval.daysLeft).toBe(30);
+
+    // Day 15: Still active with 15 days left
+    const day15Ms = startMs + 15 * 24 * 60 * 60 * 1000;
+    const day15Eval = await evaluateAppLicense(day15Ms);
+    expect(day15Eval.allowed).toBe(true);
+    expect(day15Eval.daysLeft).toBe(15);
+
+    // Anti-clock rollback: setting clock back 3 days from Day 15 locks app
+    const rolledBackMs = day15Ms - 3 * 24 * 60 * 60 * 1000;
+    const rollbackEval = await evaluateAppLicense(rolledBackMs);
+    expect(rollbackEval.clockTampered).toBe(true);
+    expect(rollbackEval.allowed).toBe(false);
+    expect(rollbackEval.expired).toBe(true);
+
+    // Day 31: Free trial expires automatically
+    const day31Ms = startMs + 31 * 24 * 60 * 60 * 1000;
+    const day31Eval = await evaluateAppLicense(day31Ms);
+    expect(day31Eval.allowed).toBe(false);
+    expect(day31Eval.expired).toBe(true);
+    expect(day31Eval.daysLeft).toBe(0);
+
+    // Backup isolation: deviceLicense must NEVER be exported into backups
+    const backup = await collectFullBackupData('License_Isolation_Check');
+    expect((backup.datasets as Record<string, unknown>).deviceLicense).toBeUndefined();
+  });
+});
+

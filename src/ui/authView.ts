@@ -18,13 +18,17 @@ import type { Language, LoginHistory, ShopSettings, User } from '../types';
 import { getTodayDualDate } from '../utils/bsCalendar';
 import {
   buildLicenseActivation,
-  checkLicenseStatus,
   generateId,
   generateSalt,
   hashSecret,
-  identifyLicenseKey,
   verifySecret,
 } from '../utils/crypto';
+import {
+  activateDeviceLicenseKey,
+  buildJahagirWhatsAppUrl,
+  evaluateAppLicense,
+  getOrInitDeviceLicense,
+} from '../utils/licenseService';
 import { showToast } from './helpers';
 import { mountUpdatePanel } from './updatePanel';
 import {
@@ -49,26 +53,59 @@ export function renderAuthScreen(params: {
   const today = getTodayDualDate();
 
   if (mode === 'expired') {
-    const status = checkLicenseStatus(settings);
-    const expiryLabel = status.expiresAt ? new Date(status.expiresAt).toLocaleDateString() : '—';
     const shopTitle =
       lang === 'ne' && settings.pharmacyNameNe
         ? settings.pharmacyNameNe
         : settings.pharmacyName || t(lang, 'appName');
 
-    container.innerHTML = `
+    void evaluateAppLicense().then((status) => {
+      const expiryLabel = status.expiresAt ? new Date(status.expiresAt).toLocaleDateString() : '—';
+      const isTrial = status.plan === 'free_trial';
+      const waUrl = buildJahagirWhatsAppUrl(status.deviceCode, settings.pharmacyName);
+      const heading = status.clockTampered
+        ? lang === 'ne'
+          ? 'डिभाइसको मिति/समय गलत छ'
+          : 'Device Date/Time Rolled Back'
+        : isTrial
+        ? lang === 'ne'
+          ? '१ महिनाको फ्री ट्रायल सकियो'
+          : '1-Month Free Trial Ended'
+        : lang === 'ne'
+        ? 'लाइसेंस म्याद सकियो'
+        : 'License Expired';
+
+      container.innerHTML = `
       <div class="auth-wrap">
         <div class="auth-card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
             <span class="date-pill tabular-nums">${escHtml(today.bs)} BS • ${escHtml(today.ad)} AD</span>
             <button type="button" id="exp-lang-btn" class="btn btn-soft btn-sm">${lang === 'ne' ? 'English' : 'नेपाली'}</button>
           </div>
-          <div style="text-align:center;margin-bottom:16px;">
-            <div style="width:54px;height:54px;border-radius:16px;background:#fff1f2;border:2px solid #fecdd3;color:#be123c;font-size:26px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:8px;">⏳</div>
-            <h1 style="margin:0;font-size:19px;font-weight:900;color:#881337;">${lang === 'ne' ? 'लाइसेंस म्याद सकियो' : 'License Expired'}</h1>
+          <div style="text-align:center;margin-bottom:14px;">
+            <div style="width:54px;height:54px;border-radius:16px;background:#fff1f2;border:2px solid #fecdd3;color:#be123c;font-size:26px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:8px;">${status.clockTampered ? '⏱' : '⏳'}</div>
+            <h1 style="margin:0;font-size:19px;font-weight:900;color:#881337;">${escHtml(heading)}</h1>
             <div style="font-size:12.5px;color:#475569;margin-top:4px;font-weight:700;">${escHtml(shopTitle)}</div>
             <div style="font-size:11.5px;color:#64748b;margin-top:4px;">
-              ${escHtml(status.label)} • ${lang === 'ne' ? 'म्याद सकिएको मिति:' : 'Expired on:'} <strong>${escHtml(expiryLabel)}</strong>
+              ${
+                status.clockTampered
+                  ? lang === 'ne'
+                    ? 'कृपया मोबाइल/कम्प्युटरको सही मिति र समय मिलाएर एप फेरि खोल्नुहोस्।'
+                    : 'Please restore the correct date and time on this device, then reload the app.'
+                  : `${escHtml(lang === 'ne' ? status.labelNe : status.label)} • ${lang === 'ne' ? 'म्याद सकिएको मिति:' : 'Ended on:'} <strong>${escHtml(expiryLabel)}</strong>`
+              }
+            </div>
+          </div>
+
+          <div class="card-pink" style="margin-bottom:12px;text-align:center;">
+            <div style="font-size:11px;font-weight:800;color:#831843;text-transform:uppercase;letter-spacing:0.4px;">
+              ${lang === 'ne' ? 'यो डिभाइसको युनिक कोड (Device Code)' : 'This Device Code (1 Key = 1 Device)'}
+            </div>
+            <div class="mono" style="font-size:20px;font-weight:900;color:#be185d;letter-spacing:1.2px;margin:5px 0;">
+              ${escHtml(status.deviceCode)}
+            </div>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
+              <button type="button" id="exp-copy-code" class="btn btn-outline btn-sm">📋 ${lang === 'ne' ? 'कोड कपी गर्नुहोस्' : 'Copy Device Code'}</button>
+              <a href="${escHtml(waUrl)}" target="_blank" rel="noopener" class="btn btn-success btn-sm" style="text-decoration:none;">💬 WhatsApp Jahagir</a>
             </div>
           </div>
 
@@ -76,63 +113,69 @@ export function renderAuthScreen(params: {
 
           <form id="renew-form" class="grid" style="gap:10px;">
             <div class="field">
-              <label>${lang === 'ne' ? '🔐 नयाँ Activation Key राख्नुहोस् (1M / 1Y / Unlimited)' : '🔐 Enter New Activation Key (1M / 1Y / Unlimited)'}</label>
-              <input id="exp-key" type="password" class="input mono" placeholder="${lang === 'ne' ? 'नयाँ की राख्नुहोस्...' : 'Enter renewal key...'}" autocomplete="off" required />
+              <label>${lang === 'ne' ? '🔐 यो डिभाइसको Activation Key राख्नुहोस् (1 Month / 1 Year / Unlimited)' : '🔐 Enter Device Activation Key (1 Month / 1 Year / Unlimited)'}</label>
+              <textarea id="exp-key" rows="3" class="textarea mono" style="font-size:12px!important;" placeholder="MPBS-1Y-..." autocomplete="off" required></textarea>
             </div>
             <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">
-              ✓ ${lang === 'ne' ? 'नवीकरण गर्नुहोस् र डाटा खोल्नुहोस्' : 'Activate & Unlock App'}
+              ✓ ${lang === 'ne' ? 'सक्रिय गर्नुहोस् र एप खोल्नुहोस्' : 'Activate License & Unlock App'}
             </button>
           </form>
 
           <div style="margin-top:12px;padding:10px 12px;border-radius:12px;background:#fdf2f8;border:1px solid #fbcfe8;font-size:11.5px;color:#831843;text-align:center;line-height:1.45;">
             ${
               lang === 'ne'
-                ? 'तपाईंको सबै बिल र औषधि डाटा पूर्ण सुरक्षित छ। नयाँ Key का लागि सम्पर्क गर्नुहोस्:'
-                : 'All your billing & stock data is 100% safe. Contact for a renewal key:'
+                ? 'तपाईंको सबै बिल, स्टक र डाटा १००% सुरक्षित छ। यो Device Code पठाएर आफ्नो Activation Key लिनुहोस्:'
+                : 'All your billing & stock data is 100% safe. Send your Device Code to receive your 1-device key:'
             }<br />
             <strong>Jahagir</strong> • <a href="tel:+9779800961009" class="mono" style="color:#db2777;font-weight:800;text-decoration:none;">+9779800961009</a>
           </div>
         </div>
       </div>`;
 
-    container.querySelector('#exp-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
-    container.querySelector('#renew-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const errEl = container.querySelector('#exp-err') as HTMLElement;
-      errEl.style.display = 'none';
-      const rawKey = (container.querySelector('#exp-key') as HTMLInputElement).value;
-      const matched = await identifyLicenseKey(rawKey);
-      if (!matched) {
-        errEl.textContent =
-          lang === 'ne'
-            ? 'गलत Activation Key! सही की का लागि Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।'
-            : 'Invalid Activation Key! Please contact Jahagir (+9779800961009) for a valid key.';
-        errEl.style.display = 'block';
-        return;
-      }
-      const nowIso = new Date().toISOString();
-      const license = buildLicenseActivation(matched.plan, nowIso);
-      const updatedShop: ShopSettings = {
-        ...settings,
-        ...license,
-        updatedAt: nowIso,
-        version: (settings.version || 1) + 1,
-      };
-      await db.put('shopSettings', updatedShop);
-      await enqueueSyncRecord('shopSettings', updatedShop.id, updatedShop);
-      const actor = users.find((u) => u.role === 'owner') || users[0];
-      if (actor) {
-        await appendAuditLog({
-          entityType: 'settings',
-          entityId: 'default',
-          action: 'LICENSE_RENEWED',
-          summary: `License renewed: ${matched.label}`,
-          user: actor,
+      container.querySelector('#exp-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
+      container.querySelector('#exp-copy-code')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(status.deviceCode).catch(() => {});
+        showToast(`Copied Device Code: ${status.deviceCode}`, 'ok');
+      });
+      container.querySelector('#renew-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errEl = container.querySelector('#exp-err') as HTMLElement;
+        errEl.style.display = 'none';
+        const rawKey = (container.querySelector('#exp-key') as HTMLTextAreaElement).value;
+        const result = await activateDeviceLicenseKey(rawKey);
+        if (!result.ok) {
+          errEl.textContent = result.error;
+          errEl.style.display = 'block';
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const license = buildLicenseActivation(result.matched.plan, nowIso, {
+          deviceCode: status.deviceCode,
+          licenseKey: rawKey.trim().replace(/\s+/g, ''),
+          expiresAtOverride: result.matched.expiresAt,
         });
-      }
-      showToast(`${matched.label} activated!`, 'ok');
-      if (onLicenseRenewed) onLicenseRenewed(updatedShop);
-      else window.location.reload();
+        const updatedShop: ShopSettings = {
+          ...settings,
+          ...license,
+          updatedAt: nowIso,
+          version: (settings.version || 1) + 1,
+        };
+        await db.put('shopSettings', updatedShop);
+        await enqueueSyncRecord('shopSettings', updatedShop.id, updatedShop);
+        const actor = users.find((u) => u.role === 'owner') || users[0];
+        if (actor) {
+          await appendAuditLog({
+            entityType: 'settings',
+            entityId: 'default',
+            action: 'LICENSE_ACTIVATED',
+            summary: `Activated device-locked ${result.matched.label} for ${status.deviceCode}`,
+            user: actor,
+          });
+        }
+        showToast(`${result.matched.label} activated for this device!`, 'ok');
+        if (onLicenseRenewed) onLicenseRenewed(updatedShop);
+        else window.location.reload();
+      });
     });
     return;
   }
@@ -384,9 +427,13 @@ export function renderAuthScreen(params: {
                       </div>`
                     : ''
                 }
-                <div class="field">
-                  <label>${lang === 'ne' ? '🔐 सेक्रेट कि (Secret Key) *' : '🔐 Secret Key *'}</label>
-                  <input id="o-secret" type="password" class="input mono" placeholder="${lang === 'ne' ? 'आईडी बनाउन सेक्रेट कि राख्नुहोस्' : 'Enter Secret Key to create ID'}" autocomplete="off" required />
+                <div class="card-pink" style="text-align:center;padding:10px 12px;border:1.5px solid #f472b6;">
+                  <div style="font-size:13px;font-weight:900;color:#831843;">
+                    🎉 ${lang === 'ne' ? 'सबै प्रयोगकर्ताका लागि १ महिना (३० दिन) पूर्ण फ्री!' : '1 Month (30 Days) Free Trial Included!'}
+                  </div>
+                  <div style="font-size:11px;color:#64748b;margin-top:2px;">
+                    ${lang === 'ne' ? 'अहिले खाता बनाउन कुनै Secret Key चाहिँदैन। ३० दिनपछि मात्र डिभाइस Activation Key चाहिन्छ।' : 'No Secret Key needed to start. After 30 days, renew with a 1-Device Activation Key.'}
+                  </div>
                 </div>
                 <div class="field">
                   <label>${lang === 'ne' ? 'पूरा नाम (Full Name) *' : 'Full Name *'}</label>
@@ -405,13 +452,13 @@ export function renderAuthScreen(params: {
                   <input id="o-pin" type="password" inputmode="numeric" maxlength="6" class="input mono" placeholder="e.g. 1234" />
                 </div>
                 <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">
-                  ✓ ${lang === 'ne' ? 'खाता बनाउनुहोस् र अगाडि बढ्नुहोस्' : 'Create Account & Continue'}
+                  ✓ ${lang === 'ne' ? 'निःशुल्क १ महिना ट्रायल सुरु गर्नुहोस्' : 'Start 1-Month Free Trial & Create Account'}
                 </button>
                 <div style="font-size:11.5px;color:#64748b;text-align:center;line-height:1.45;">
                   ${
                     lang === 'ne'
-                      ? 'एक पटक आईडी बनेपछि फेरि नयाँ आईडी बनाउन मिल्दैन। सेक्रेट कि का लागि Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।'
-                      : 'Once an ID is created, it cannot be recreated. For the Secret Key, contact Jahagir (+9779800961009).'
+                      ? '३० दिनपछि नवीकरण (1 Month / 1 Year / Unlimited Key) का लागि सम्पर्क: Jahagir (+9779800961009)'
+                      : 'After 30 days, contact Jahagir (+9779800961009) for your 1-Device Activation Key (1M / 1Y / Unlimited).'
                   }
                 </div>
               </form>`
@@ -542,7 +589,6 @@ export function renderAuthScreen(params: {
       const errEl = container.querySelector('#setup-err') as HTMLElement;
       errEl.style.display = 'none';
 
-      const secretKey = (container.querySelector('#o-secret') as HTMLInputElement).value;
       const fullName = (container.querySelector('#o-full') as HTMLInputElement).value.trim();
       const uname = (container.querySelector('#o-user') as HTMLInputElement).value.trim().toLowerCase();
       const pass = (container.querySelector('#o-pass') as HTMLInputElement).value;
@@ -566,16 +612,6 @@ export function renderAuthScreen(params: {
         return;
       }
 
-      const matchedKey = await identifyLicenseKey(secretKey);
-      if (!matchedKey) {
-        errEl.textContent =
-          lang === 'ne'
-            ? 'सेक्रेट कि गलत छ! सही Secret Key का लागि Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।'
-            : 'Invalid Secret Key! Please contact Jahagir (+9779800961009) for the valid Secret Key.';
-        errEl.style.display = 'block';
-        return;
-      }
-
       if (!fullName || !uname || pass.length < 4) {
         errEl.textContent =
           lang === 'ne'
@@ -591,6 +627,7 @@ export function renderAuthScreen(params: {
       }
 
       const nowIso = new Date().toISOString();
+      const deviceLic = await getOrInitDeviceLicense();
       const passSalt = generateSalt();
       const passHash = await hashSecret(pass, passSalt);
       const pinSalt = pin ? generateSalt() : undefined;
@@ -613,7 +650,10 @@ export function renderAuthScreen(params: {
         version: 1,
       };
 
-      const license = buildLicenseActivation(matchedKey.plan, nowIso);
+      const license = buildLicenseActivation('free_trial', nowIso, {
+        deviceCode: deviceLic.deviceCode,
+        expiresAtOverride: deviceLic.trialExpiresAt,
+      });
       const finalShop: ShopSettings = {
         ...createDefaultShopSettings(),
         id: 'default',
@@ -659,8 +699,8 @@ export function renderAuthScreen(params: {
 
       showToast(
         lang === 'ne'
-          ? `खाता बन्यो (${matchedKey.label})! अब एपभित्र पसलको विवरण सेट गर्नुहोस्।`
-          : `Account created (${matchedKey.label})! Now set up your pharmacy details inside the app.`,
+          ? `खाता बन्यो! १ महिना (३० दिन) फ्री ट्रायल सुरु भयो। अब एपभित्र पसलको विवरण सेट गर्नुहोस्।`
+          : `Account created! 1-Month (30-Day) Free Trial started. Now set up your pharmacy details inside the app.`,
         'ok'
       );
       onAuthenticated(ownerUser, finalShop);

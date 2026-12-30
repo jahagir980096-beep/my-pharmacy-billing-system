@@ -3,12 +3,15 @@ import { connectBluetoothPrinter, escHtml } from '../services/receiptRenderer';
 import type { AuditLog, BillPrintLanguage, ShopSettings, User, UserRole } from '../types';
 import {
   buildLicenseActivation,
-  checkLicenseStatus,
   generateId,
   generateSalt,
   hashSecret,
-  identifyLicenseKey,
 } from '../utils/crypto';
+import {
+  activateDeviceLicenseKey,
+  buildJahagirWhatsAppUrl,
+  evaluateAppLicense,
+} from '../utils/licenseService';
 import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { openModal, showToast, type AppContext } from './helpers';
 import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
@@ -18,13 +21,14 @@ import { mountUpdatePanel } from './updatePanel';
 export async function renderSettingsView(container: HTMLElement, ctx: AppContext): Promise<void> {
   const { lang, settings, user } = ctx;
   const form: ShopSettings = structuredClone(settings);
-  const licStatus = checkLicenseStatus(settings);
+  const licStatus = await evaluateAppLicense();
+  const waUrl = buildJahagirWhatsAppUrl(licStatus.deviceCode, settings.pharmacyName);
   const licExpiryText =
     licStatus.plan === 'unlimited'
       ? lang === 'ne'
         ? 'असीमित (Unlimited Lifetime)'
         : 'Unlimited Lifetime'
-      : `${licStatus.label} • ${lang === 'ne' ? 'बाँकी:' : 'Days left:'} ${licStatus.daysLeft ?? 0} (${
+      : `${lang === 'ne' ? licStatus.labelNe : licStatus.label} • ${lang === 'ne' ? 'बाँकी:' : 'Days left:'} ${licStatus.daysLeft ?? 0} (${
           licStatus.expiresAt ? new Date(licStatus.expiresAt).toLocaleDateString() : '—'
         })`;
 
@@ -136,19 +140,24 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
         </div>
       </div>
 
-      <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+      <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
         <div>
-          <strong style="font-size:14px;color:#831843;">ℹ️ ${lang === 'ne' ? 'एपको बारेमा (About)' : 'About'}</strong>
+          <strong style="font-size:14px;color:#831843;">ℹ️ ${lang === 'ne' ? 'लाइसेंस र एपको बारेमा (License & About)' : 'License & About'}</strong>
           <div style="font-size:13px;color:#334155;margin-top:4px;">
-            ${lang === 'ne' ? 'बनाउने:' : 'Created by'} <strong>Jahagir</strong>
+            ${lang === 'ne' ? 'बनाउने:' : 'Created by'} <strong>Jahagir</strong> • <a href="tel:+9779800961009" class="mono" style="color:#db2777;font-weight:700;text-decoration:none;">+9779800961009</a>
+          </div>
+          <div style="font-size:12px;color:#64748b;margin-top:4px;">
+            🔐 ${lang === 'ne' ? 'लाइसेंस:' : 'License:'} <strong style="color:${licStatus.expired ? '#be123c' : licStatus.plan === 'free_trial' ? '#b45309' : '#15803d'};">${escHtml(licExpiryText)}</strong>
           </div>
           <div style="font-size:12px;color:#64748b;margin-top:3px;">
-            🔐 ${lang === 'ne' ? 'लाइसेंस:' : 'License:'} <strong style="color:${licStatus.expired ? '#be123c' : '#15803d'};">${escHtml(licExpiryText)}</strong>
+            📱 ${lang === 'ne' ? 'डिभाइस कोड (1 Key = 1 Device):' : 'Device Code (1 Key = 1 Device):'}
+            <strong class="mono" style="color:#be185d;background:#fdf2f8;padding:2px 7px;border-radius:6px;border:1px solid #fbcfe8;">${escHtml(licStatus.deviceCode)}</strong>
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-          <button type="button" id="ss-renew-lic" class="btn btn-outline btn-sm">🔑 ${lang === 'ne' ? 'Renew / Change Key' : 'Renew / Change Key'}</button>
-          <a href="tel:+9779800961009" class="btn btn-soft btn-sm mono" style="text-decoration:none;">📞 +9779800961009</a>
+          <button type="button" id="ss-copy-devcode" class="btn btn-soft btn-sm">📋 ${lang === 'ne' ? 'कोड कपी' : 'Copy Code'}</button>
+          <a href="${escHtml(waUrl)}" target="_blank" rel="noopener" class="btn btn-success btn-sm" style="text-decoration:none;">💬 WhatsApp</a>
+          <button type="button" id="ss-renew-lic" class="btn btn-primary btn-sm">🔑 ${lang === 'ne' ? 'Activate / Upgrade Key' : 'Activate / Upgrade Key'}</button>
         </div>
       </div>
     </form>`;
@@ -175,36 +184,50 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
     });
   }
 
+  container.querySelector('#ss-copy-devcode')?.addEventListener('click', () => {
+    navigator.clipboard?.writeText(licStatus.deviceCode).catch(() => {});
+    showToast(`Copied Device Code: ${licStatus.deviceCode}`, 'ok');
+  });
+
   container.querySelector('#ss-renew-lic')?.addEventListener('click', () => {
     openModal({
-      title: lang === 'ne' ? '🔐 लाइसेंस नवीकरण / अपग्रेड' : '🔐 Renew / Upgrade License Key',
+      title: lang === 'ne' ? '🔐 डिभाइस लाइसेंस सक्रिय / अपग्रेड' : '🔐 Activate / Upgrade Device License',
       size: 'sm',
       bodyHtml: `
         <form id="lic-modal-form" class="grid" style="gap:10px;">
           <div style="font-size:12px;color:#475569;">${escHtml(licExpiryText)}</div>
+          <div class="card-pink" style="text-align:center;padding:8px 10px;">
+            <div style="font-size:10.5px;font-weight:800;color:#831843;">${lang === 'ne' ? 'यो डिभाइसको कोड' : 'This Device Code'}</div>
+            <div class="mono" style="font-size:17px;font-weight:900;color:#be185d;">${escHtml(licStatus.deviceCode)}</div>
+          </div>
+          <div id="lic-modal-err" style="display:none;padding:8px 10px;border-radius:10px;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;font-size:11.5px;font-weight:700;"></div>
           <div class="field">
-            <label>${lang === 'ne' ? 'नयाँ Key (1 Month / 1 Year / Unlimited)' : 'Enter Key (1 Month / 1 Year / Unlimited)'}</label>
-            <input id="lic-modal-key" type="password" class="input mono" autocomplete="off" placeholder="••••••••" required />
+            <label>${lang === 'ne' ? 'Activation Key (1 Month / 1 Year / Unlimited)' : 'Activation Key (1 Month / 1 Year / Unlimited)'}</label>
+            <textarea id="lic-modal-key" rows="3" class="textarea mono" style="font-size:12px!important;" autocomplete="off" placeholder="MPBS-1Y-..." required></textarea>
           </div>
           <button type="submit" class="btn btn-primary" style="width:100%;">✓ ${lang === 'ne' ? 'सक्रिय गर्नुहोस्' : 'Activate Key'}</button>
         </form>`,
       onMount(root, close) {
         root.querySelector('#lic-modal-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const rawKey = (root.querySelector('#lic-modal-key') as HTMLInputElement).value;
-          const matched = await identifyLicenseKey(rawKey);
-          if (!matched) {
-            showToast(
-              lang === 'ne' ? 'गलत Key! Jahagir (+9779800961009) लाई सम्पर्क गर्नुहोस्।' : 'Invalid Key! Contact Jahagir (+9779800961009).',
-              'err'
-            );
+          const errBox = root.querySelector('#lic-modal-err') as HTMLElement;
+          errBox.style.display = 'none';
+          const rawKey = (root.querySelector('#lic-modal-key') as HTMLTextAreaElement).value;
+          const result = await activateDeviceLicenseKey(rawKey);
+          if (!result.ok) {
+            errBox.textContent = result.error;
+            errBox.style.display = 'block';
             return;
           }
           const nowIso = new Date().toISOString();
           const current = (await db.get('shopSettings', 'default')) || settings;
           const updated: ShopSettings = {
             ...current,
-            ...buildLicenseActivation(matched.plan, nowIso),
+            ...buildLicenseActivation(result.matched.plan, nowIso, {
+              deviceCode: licStatus.deviceCode,
+              licenseKey: rawKey.trim().replace(/\s+/g, ''),
+              expiresAtOverride: result.matched.expiresAt,
+            }),
             updatedAt: nowIso,
             version: (current.version || 1) + 1,
           };
@@ -213,13 +236,13 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
           await appendAuditLog({
             entityType: 'settings',
             entityId: 'default',
-            action: 'LICENSE_RENEWED',
-            summary: `License updated to ${matched.label}`,
+            action: 'LICENSE_ACTIVATED',
+            summary: `Activated device-locked ${result.matched.label} for ${licStatus.deviceCode}`,
             user,
           });
           await ctx.refreshSettings();
           close();
-          showToast(`${matched.label} activated!`, 'ok');
+          showToast(`${result.matched.label} activated for this device!`, 'ok');
           await renderSettingsView(container, ctx);
         });
       },

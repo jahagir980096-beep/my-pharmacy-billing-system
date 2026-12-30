@@ -4,6 +4,7 @@ import type {
   CalculatorHistoryItem,
   Customer,
   CustomerPayment,
+  DeviceLicenseRecord,
   Invoice,
   InvoiceItem,
   LoginHistory,
@@ -50,6 +51,7 @@ export const STORE_NAMES = [
   'syncConflicts',
   'syncQueue',
   'backupSnapshots',
+  'deviceLicense',
 ] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
@@ -74,10 +76,11 @@ export interface StoreTypeMap {
   syncConflicts: SyncConflict;
   syncQueue: SyncQueueItem;
   backupSnapshots: BackupSnapshot;
+  deviceLicense: DeviceLicenseRecord;
 }
 
 const DB_NAME = 'MyPharmacyBillingSystemDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 // Native IndexedDB wrapper with automatic in-memory fallback for headless Node/Bun unit tests
 class PharmacyDatabase {

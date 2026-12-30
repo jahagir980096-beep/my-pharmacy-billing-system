@@ -117,126 +117,351 @@ export async function verifySecret(secret: string, salt: string, expectedHash: s
   return diff === 0;
 }
 
-export type LicensePlanId = '1_month' | '1_year' | 'unlimited';
+import { ed25519Sign, ed25519Verify, hexToBytes } from './ed25519';
+
+export type PaidLicensePlanId = '1_month' | '1_year' | 'unlimited';
+export type LicensePlanId = 'free_trial' | PaidLicensePlanId;
+
+export const FREE_TRIAL_DAYS = 30;
+// Embedded Ed25519 Public Key ONLY (safe to ship — can ONLY verify keys, NEVER generate or forge keys!)
+export const LICENSE_PUBLIC_KEY_HEX = 'ac7c88b9b7973c01bb371e28afb60853242780435e35e6cab408c4b6c528a7fe';
 
 export interface MatchedLicenseKey {
-  plan: LicensePlanId;
+  plan: PaidLicensePlanId;
   label: string;
   durationDays: number | null;
+  deviceCode: string;
+  issuedAt: string;
+  expiresAt: string | null;
+  customer?: string;
 }
 
-const LICENSE_KEY_ENTRIES: Array<MatchedLicenseKey & { salt: string; hash: string }> = [
-  {
-    plan: '1_month',
-    label: '1 Month Plan (30 Days)',
-    durationDays: 30,
-    salt: 'a9b4c55283116cdefc2ebe74c6c11fe7',
-    hash: 's256:7cc65277eb84e77e96eb0a28a86c32f40016e9a775196d72965e50ea01b42303',
-  },
-  {
-    plan: '1_year',
-    label: '1 Year Plan (365 Days)',
-    durationDays: 365,
-    salt: '32adcc754a94ad30a880b6a18bd97652',
-    hash: 's256:17a9bb282ff9e993a4738355f367ec0ea696f1283d91ae292395b8c678f523af',
-  },
-  {
-    plan: 'unlimited',
-    label: 'Unlimited Lifetime Plan',
-    durationDays: null,
-    salt: 'f0da2b960bfd17eca896d0c1a045dfe3',
-    hash: 's256:8e793c00c42bc6cff5776e9e35379d5f99b1cf92d945fb93d72f5e1d9772cb90',
-  },
-];
+export interface SignedLicensePayload {
+  v: 1;
+  plan: PaidLicensePlanId;
+  deviceCode: string;
+  issuedAt: string; // ISO date YYYY-MM-DD
+  expiresAt: string | null; // ISO date YYYY-MM-DD or null for unlimited
+  customer?: string;
+}
 
-export async function identifyLicenseKey(inputKey: string): Promise<MatchedLicenseKey | null> {
-  const normalized = String(inputKey || '').trim().toUpperCase();
-  if (!normalized) return null;
-  for (const entry of LICENSE_KEY_ENTRIES) {
-    if (await verifySecret(normalized, entry.salt, entry.hash)) {
-      return { plan: entry.plan, label: entry.label, durationDays: entry.durationDays };
+export const LICENSE_PLAN_META: Record<LicensePlanId, { label: string; labelNe: string; shortCode: string; durationDays: number | null }> = {
+  free_trial: { label: '1 Month Free Trial (30 Days)', labelNe: '१ महिना फ्री ट्रायल (३० दिन)', shortCode: 'TRIAL', durationDays: 30 },
+  '1_month': { label: '1 Month Plan (30 Days)', labelNe: '१ महिना प्लान (३० दिन)', shortCode: '1M', durationDays: 30 },
+  '1_year': { label: '1 Year Plan (365 Days)', labelNe: '१ वर्ष प्लान (३६५ दिन)', shortCode: '1Y', durationDays: 365 },
+  unlimited: { label: 'Unlimited Lifetime Plan', labelNe: 'अनलिमिटेड (आजीवन प्लान)', shortCode: 'UNL', durationDays: null },
+};
+
+function toBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+  return base64ToBytes(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+}
+
+export function normalizeDeviceCode(code: string): string {
+  return String(code || '').trim().toUpperCase();
+}
+
+export function generateDeviceLicenseCode(): string {
+  const raw = generateId().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return `MP-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+export function toUtcDateString(ms: number = Date.now()): string {
+  const dt = new Date(ms);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+// Create an Ed25519 Device-Locked License Key (used ONLY by Owner's Admin Key Generator & tests)
+export function createDeviceLicenseKey(params: {
+  deviceCode: string;
+  plan: PaidLicensePlanId;
+  privateKeyHex: string;
+  customer?: string;
+  issuedAtDate?: string; // YYYY-MM-DD
+}): { licenseKey: string; payload: SignedLicensePayload } {
+  const cleanDev = normalizeDeviceCode(params.deviceCode);
+  if (!cleanDev || cleanDev.length < 6) {
+    throw new Error('Valid Device Code is required (e.g. MP-8A4F-29C1)');
+  }
+  const meta = LICENSE_PLAN_META[params.plan];
+  const issuedAt = params.issuedAtDate || toUtcDateString();
+  const expiresAt = meta.durationDays === null ? null : addDaysToIsoDate(issuedAt, meta.durationDays);
+
+  const payload: SignedLicensePayload = {
+    v: 1,
+    plan: params.plan,
+    deviceCode: cleanDev,
+    issuedAt,
+    expiresAt,
+    ...(params.customer?.trim() ? { customer: params.customer.trim().slice(0, 40) } : {}),
+  };
+
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const sigBytes = ed25519Sign(payloadBytes, hexToBytes(params.privateKeyHex));
+  const licenseKey = `MPBS-${meta.shortCode}-${toBase64Url(payloadBytes)}.${toBase64Url(sigBytes)}`;
+  return { licenseKey, payload };
+}
+
+export type VerifyDeviceLicenseResult =
+  | { ok: true; matched: MatchedLicenseKey }
+  | { ok: false; code: 'BAD_FORMAT' | 'INVALID_SIGNATURE' | 'WRONG_DEVICE' | 'EXPIRED'; error: string; keyDeviceCode?: string };
+
+// Pure offline cryptographic verification: 1 Key = 1 Device ONLY!
+export function verifyDeviceLicenseKey(
+  inputKey: string,
+  expectedDeviceCode: string,
+  nowMs: number = Date.now(),
+  publicKeyHex: string = LICENSE_PUBLIC_KEY_HEX
+): VerifyDeviceLicenseResult {
+  const cleaned = String(inputKey || '').trim().replace(/\s+/g, '');
+  if (!cleaned.startsWith('MPBS-')) {
+    return {
+      ok: false,
+      code: 'BAD_FORMAT',
+      error: 'Invalid Activation Key format. Please request a device-locked key from Jahagir (+9779800961009).',
+    };
+  }
+  const dotIdx = cleaned.lastIndexOf('.');
+  if (dotIdx === -1) {
+    return { ok: false, code: 'BAD_FORMAT', error: 'Malformed Activation Key (missing signature).' };
+  }
+  const left = cleaned.slice(0, dotIdx);
+  const sigB64 = cleaned.slice(dotIdx + 1);
+  const d1 = left.indexOf('-');
+  const d2 = left.indexOf('-', d1 + 1);
+  if (d2 === -1) {
+    return { ok: false, code: 'BAD_FORMAT', error: 'Malformed Activation Key header.' };
+  }
+  const payloadB64 = left.slice(d2 + 1);
+
+  let payloadBytes: Uint8Array;
+  let sigBytes: Uint8Array;
+  try {
+    payloadBytes = fromBase64Url(payloadB64);
+    sigBytes = fromBase64Url(sigB64);
+  } catch {
+    return { ok: false, code: 'BAD_FORMAT', error: 'Corrupted Activation Key characters.' };
+  }
+
+  if (!ed25519Verify(sigBytes, payloadBytes, hexToBytes(publicKeyHex))) {
+    return {
+      ok: false,
+      code: 'INVALID_SIGNATURE',
+      error: 'Invalid or tampered Activation Key! Only genuine keys issued by Jahagir are accepted.',
+    };
+  }
+
+  let payload: SignedLicensePayload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as SignedLicensePayload;
+  } catch {
+    return { ok: false, code: 'BAD_FORMAT', error: 'Corrupted Activation Key payload.' };
+  }
+
+  const expectedClean = normalizeDeviceCode(expectedDeviceCode);
+  const keyDevClean = normalizeDeviceCode(payload.deviceCode);
+  if (keyDevClean !== expectedClean) {
+    return {
+      ok: false,
+      code: 'WRONG_DEVICE',
+      keyDeviceCode: keyDevClean,
+      error: `This key is locked to another device (${keyDevClean}) and cannot be used on this device (${expectedClean}).`,
+    };
+  }
+
+  const meta = LICENSE_PLAN_META[payload.plan];
+  if (!meta) {
+    return { ok: false, code: 'BAD_FORMAT', error: 'Unsupported license plan in key.' };
+  }
+
+  if (payload.plan !== 'unlimited' && payload.expiresAt) {
+    const expiryEndMs = new Date(`${payload.expiresAt}T23:59:59.999Z`).getTime();
+    if (Number.isFinite(expiryEndMs) && nowMs > expiryEndMs) {
+      return {
+        ok: false,
+        code: 'EXPIRED',
+        error: `This license key expired on ${payload.expiresAt}. Contact Jahagir (+9779800961009) to renew.`,
+      };
     }
   }
-  return null;
+
+  return {
+    ok: true,
+    matched: {
+      plan: payload.plan,
+      label: meta.label,
+      durationDays: meta.durationDays,
+      deviceCode: keyDevClean,
+      issuedAt: payload.issuedAt,
+      expiresAt: payload.expiresAt ? `${payload.expiresAt}T23:59:59.999Z` : null,
+      customer: payload.customer,
+    },
+  };
 }
 
-export async function verifyOwnerSetupKey(inputKey: string): Promise<boolean> {
-  return (await identifyLicenseKey(inputKey)) !== null;
+export async function identifyLicenseKey(
+  inputKey: string,
+  expectedDeviceCode?: string
+): Promise<MatchedLicenseKey | null> {
+  if (!expectedDeviceCode) return null;
+  const res = verifyDeviceLicenseKey(inputKey, expectedDeviceCode);
+  return res.ok ? res.matched : null;
 }
 
-export function buildLicenseActivation(plan: LicensePlanId, nowIso: string = new Date().toISOString()): {
+export function buildLicenseActivation(
+  plan: LicensePlanId,
+  nowIso: string = new Date().toISOString(),
+  opts?: { deviceCode?: string; licenseKey?: string; expiresAtOverride?: string | null }
+): {
   licensePlan: LicensePlanId;
   licenseActivatedAt: string;
   licenseExpiresAt: string | null;
+  licenseDeviceCode?: string;
+  licenseKey?: string;
 } {
-  const entry = LICENSE_KEY_ENTRIES.find((e) => e.plan === plan) || LICENSE_KEY_ENTRIES[2];
-  if (entry.durationDays === null) {
+  const meta = LICENSE_PLAN_META[plan] || LICENSE_PLAN_META.free_trial;
+  if (meta.durationDays === null) {
     return {
       licensePlan: 'unlimited',
       licenseActivatedAt: nowIso,
       licenseExpiresAt: null,
+      licenseDeviceCode: opts?.deviceCode,
+      licenseKey: opts?.licenseKey,
     };
   }
-  const expiresMs = new Date(nowIso).getTime() + entry.durationDays * 24 * 60 * 60 * 1000;
+  const expiresIso =
+    opts?.expiresAtOverride !== undefined
+      ? opts.expiresAtOverride
+      : new Date(new Date(nowIso).getTime() + meta.durationDays * 24 * 60 * 60 * 1000).toISOString();
   return {
-    licensePlan: entry.plan,
+    licensePlan: plan,
     licenseActivatedAt: nowIso,
-    licenseExpiresAt: new Date(expiresMs).toISOString(),
+    licenseExpiresAt: expiresIso,
+    licenseDeviceCode: opts?.deviceCode,
+    licenseKey: opts?.licenseKey,
   };
 }
 
 const LICENSE_CLOCK_KEY = 'my_pharmacy_license_last_seen';
 
-export function checkLicenseStatus(settings: {
-  setupCompleted?: boolean;
-  licensePlan?: LicensePlanId;
-  licenseExpiresAt?: string | null;
-}): {
+export function checkLicenseStatus(
+  settings: {
+    setupCompleted?: boolean;
+    licensePlan?: LicensePlanId;
+    licenseExpiresAt?: string | null;
+    licenseDeviceCode?: string;
+    licenseKey?: string;
+  },
+  currentDeviceCode?: string,
+  nowMsInput?: number
+): {
   expired: boolean;
+  clockTampered: boolean;
   plan: LicensePlanId;
   label: string;
   expiresAt: string | null;
   daysLeft: number | null;
+  deviceCode: string;
 } {
-  const plan: LicensePlanId = settings.licensePlan || 'unlimited';
-  const entry = LICENSE_KEY_ENTRIES.find((e) => e.plan === plan) || LICENSE_KEY_ENTRIES[2];
-  if (plan === 'unlimited' || !settings.licenseExpiresAt) {
-    return {
-      expired: false,
-      plan: 'unlimited',
-      label: entry.label,
-      expiresAt: null,
-      daysLeft: null,
-    };
-  }
+  const deviceCode = normalizeDeviceCode(currentDeviceCode || settings.licenseDeviceCode || '');
+  const nowMs = nowMsInput ?? Date.now();
+  let effectiveNowMs = nowMs;
+  let clockTampered = false;
 
-  let effectiveNowMs = Date.now();
   try {
     const savedRaw = localStorage.getItem(LICENSE_CLOCK_KEY);
     const savedMs = savedRaw ? Number(savedRaw) : 0;
-    if (Number.isFinite(savedMs) && savedMs > effectiveNowMs) {
-      // Basic clock-rollback guard
+    const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+    if (Number.isFinite(savedMs) && savedMs > nowMs + CLOCK_TOLERANCE_MS) {
+      clockTampered = true;
       effectiveNowMs = savedMs;
-    } else {
-      localStorage.setItem(LICENSE_CLOCK_KEY, String(effectiveNowMs));
+    } else if (nowMs > savedMs) {
+      localStorage.setItem(LICENSE_CLOCK_KEY, String(nowMs));
     }
   } catch {
     // ignore storage errors in headless tests
   }
 
+  // If a signed device-locked license key is present, verify cryptographically against this device!
+  if (settings.licenseKey && deviceCode) {
+    const check = verifyDeviceLicenseKey(settings.licenseKey, deviceCode, effectiveNowMs);
+    if (check.ok) {
+      const m = check.matched;
+      if (m.plan === 'unlimited' || !m.expiresAt) {
+        return {
+          expired: clockTampered,
+          clockTampered,
+          plan: 'unlimited',
+          label: m.label,
+          expiresAt: null,
+          daysLeft: null,
+          deviceCode,
+        };
+      }
+      const diffMs = new Date(m.expiresAt).getTime() - effectiveNowMs;
+      const expired = clockTampered || diffMs <= 0;
+      const daysLeft = expired ? 0 : Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+      return {
+        expired,
+        clockTampered,
+        plan: m.plan,
+        label: m.label,
+        expiresAt: m.expiresAt,
+        daysLeft,
+        deviceCode,
+      };
+    }
+    // Key failed verification (wrong device or expired or tampered)
+    return {
+      expired: true,
+      clockTampered,
+      plan: settings.licensePlan || '1_month',
+      label: LICENSE_PLAN_META[settings.licensePlan || '1_month'].label,
+      expiresAt: settings.licenseExpiresAt || null,
+      daysLeft: 0,
+      deviceCode,
+    };
+  }
+
+  // Free Trial (30 days from trial start)
+  const plan: LicensePlanId = settings.licensePlan === 'free_trial' ? 'free_trial' : 'free_trial';
+  const meta = LICENSE_PLAN_META[plan];
+  if (!settings.licenseExpiresAt) {
+    return {
+      expired: true,
+      clockTampered,
+      plan,
+      label: meta.label,
+      expiresAt: null,
+      daysLeft: 0,
+      deviceCode,
+    };
+  }
   const expiryMs = new Date(settings.licenseExpiresAt).getTime();
   if (!Number.isFinite(expiryMs)) {
-    return { expired: false, plan, label: entry.label, expiresAt: null, daysLeft: null };
+    return { expired: true, clockTampered, plan, label: meta.label, expiresAt: null, daysLeft: 0, deviceCode };
   }
   const diffMs = expiryMs - effectiveNowMs;
-  const expired = diffMs <= 0;
+  const expired = clockTampered || diffMs <= 0;
   const daysLeft = expired ? 0 : Math.ceil(diffMs / (24 * 60 * 60 * 1000));
   return {
     expired,
+    clockTampered,
     plan,
-    label: entry.label,
+    label: meta.label,
     expiresAt: settings.licenseExpiresAt,
     daysLeft,
+    deviceCode,
   };
 }
 

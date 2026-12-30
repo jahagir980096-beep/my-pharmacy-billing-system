@@ -111,9 +111,11 @@ export interface ShopSettings {
   language: Language;
   printer: PrinterSettings;
   setupCompleted: boolean;
-  licensePlan?: '1_month' | '1_year' | 'unlimited';
+  licensePlan?: 'free_trial' | '1_month' | '1_year' | 'unlimited';
   licenseActivatedAt?: string;
   licenseExpiresAt?: string | null;
+  licenseDeviceCode?: string;
+  licenseKey?: string;
   updatedAt: string;
   version: number;
 }
@@ -486,3 +488,17 @@ export interface BackupSnapshot {
   sizeBytes: number;
   dataJson: string;
 }
+
+export interface DeviceLicenseRecord {
+  id: string; // 'default'
+  deviceCode: string; // e.g. MP-8A4F-29C1
+  trialStartedAt: string; // ISO
+  trialExpiresAt: string; // ISO (+30 days)
+  maxSeenTimestamp: number; // ms epoch for anti-clock tamper check
+  activeLicenseKey?: string;
+  activePlan?: 'free_trial' | '1_month' | '1_year' | 'unlimited';
+  activeExpiresAt?: string | null; // ISO or null for unlimited
+  activatedAt?: string;
+  licensedTo?: string;
+}
+

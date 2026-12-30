@@ -18,7 +18,7 @@ import {
 } from './services/zipAndExcel';
 import type { Language, ShopSettings, User } from './types';
 import { getTodayDualDate } from './utils/bsCalendar';
-import { checkLicenseStatus } from './utils/crypto';
+import { evaluateAppLicense } from './utils/licenseService';
 import { renderAuthScreen } from './ui/authView';
 import { renderBackupView } from './ui/backupView';
 import { renderBillsView } from './ui/billsView';
@@ -404,7 +404,7 @@ class PharmacyApp {
       return;
     }
 
-    const licenseStatus = checkLicenseStatus(this.settings);
+    const licenseStatus = await evaluateAppLicense();
     if (licenseStatus.expired) {
       renderAuthScreen({
         container: this.root,
@@ -453,6 +453,19 @@ class PharmacyApp {
         ? this.settings.pharmacyNameNe
         : this.settings.pharmacyName || t(this.lang, 'appName');
 
+    const licBadgeText =
+      licenseStatus.plan === 'unlimited'
+        ? this.lang === 'ne'
+          ? '✓ अनलिमिटेड लाइसेंस'
+          : '✓ Unlimited License'
+        : licenseStatus.plan === 'free_trial'
+        ? this.lang === 'ne'
+          ? `🎁 फ्री ट्रायल: ${licenseStatus.daysLeft ?? 0} दिन बाँकी`
+          : `🎁 Free Trial: ${licenseStatus.daysLeft ?? 0}d left`
+        : this.lang === 'ne'
+        ? `🔐 लाइसेंस: ${licenseStatus.daysLeft ?? 0} दिन बाँकी`
+        : `🔐 License: ${licenseStatus.daysLeft ?? 0}d left`;
+
     this.root.innerHTML = `
       <div class="app-shell">
         <div class="mobile-backdrop ${this.mobileMenuOpen ? 'open' : ''}" id="mob-backdrop"></div>
@@ -480,6 +493,9 @@ class PharmacyApp {
           </nav>
 
           <div class="sidebar-footer" style="display:grid;gap:7px;">
+            <button type="button" id="btn-sidebar-license" class="btn btn-sm" style="width:100%;justify-content:center;background:${licenseStatus.plan === 'free_trial' ? '#fffbeb' : '#ecfdf5'};color:${licenseStatus.plan === 'free_trial' ? '#92400e' : '#047857'};border-color:${licenseStatus.plan === 'free_trial' ? '#fde68a' : '#a7f3d0'};">
+              ${escHtml(licBadgeText)}
+            </button>
             <button type="button" id="btn-sidebar-update" class="btn btn-soft" style="width:100%;justify-content:space-between;">
               <span>🔄 ${escHtml(t(this.lang, 'appUpdate'))}</span>
               <span class="update-btn-badge" data-upd-badge style="display:none;"></span>
@@ -536,6 +552,10 @@ class PharmacyApp {
     document.getElementById('mob-backdrop')?.addEventListener('click', () => toggleMenu(false));
     document.getElementById('btn-lang-switch')?.addEventListener('click', () => this.setLang(this.lang === 'ne' ? 'en' : 'ne'));
     document.getElementById('btn-logout')?.addEventListener('click', () => this.logout());
+    document.getElementById('btn-sidebar-license')?.addEventListener('click', () => {
+      toggleMenu(false);
+      this.navigateTo('settings');
+    });
     document.getElementById('btn-sidebar-update')?.addEventListener('click', () => {
       toggleMenu(false);
       openUpdateModal(this.lang);
