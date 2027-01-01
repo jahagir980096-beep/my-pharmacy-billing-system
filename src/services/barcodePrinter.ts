@@ -233,6 +233,8 @@ export function medicineToLabelItem(
     defaultStripCopies?: number;
     mrp?: number;
     piecePrice?: number;
+    stripPrice?: number;
+    boxPrice?: number;
     purchasePricePiece?: number;
     purchasePriceBox?: number;
   }
@@ -240,19 +242,44 @@ export function medicineToLabelItem(
   const codes = deriveDistinctUnitBarcodes(med);
   const autoNe = (med.nameNe || '').trim() || romanizedToNepali(med.name);
 
+  const pieceOverrideChanged =
+    opts?.piecePrice !== undefined &&
+    opts.piecePrice > 0 &&
+    Math.abs(opts.piecePrice - (med.piecePrice || 0)) > 0.0001;
+
+  const costOverrideChanged =
+    opts?.purchasePricePiece !== undefined &&
+    opts.purchasePricePiece > 0 &&
+    Math.abs(opts.purchasePricePiece - (med.purchasePricePiece || 0)) > 0.0001;
+
   const eff = deriveAutoUnitPrices({
     hasBox: med.hasBox,
     hasStrip: med.hasStrip,
     stripsPerBox: med.stripsPerBox,
     piecesPerStrip: med.piecesPerStrip,
     piecesPerBox: med.piecesPerBox,
-    boxPrice: med.boxPrice,
-    stripPrice: med.stripPrice,
+    // If piecePrice was updated via opts, recalculate strip/box prices cleanly instead of keeping stale med prices
+    boxPrice: opts?.boxPrice !== undefined ? opts.boxPrice : pieceOverrideChanged ? undefined : med.boxPrice,
+    stripPrice: opts?.stripPrice !== undefined ? opts.stripPrice : pieceOverrideChanged ? undefined : med.stripPrice,
     piecePrice: opts?.piecePrice ?? med.piecePrice,
     mrp: opts?.mrp ?? med.mrp,
     purchasePricePiece: opts?.purchasePricePiece ?? med.purchasePricePiece,
-    purchasePriceBox: opts?.purchasePriceBox ?? med.purchasePriceBox,
+    purchasePriceBox:
+      opts?.purchasePriceBox !== undefined
+        ? opts.purchasePriceBox
+        : costOverrideChanged
+        ? undefined
+        : med.purchasePriceBox,
   });
+
+  const resolvedMrp =
+    opts?.mrp !== undefined && opts.mrp > 0
+      ? opts.mrp
+      : pieceOverrideChanged
+      ? med.hasStrip
+        ? eff.stripPrice
+        : eff.piecePrice
+      : med.mrp || eff.stripPrice || eff.piecePrice || 0;
 
   return {
     medicineId: med.id,
@@ -265,7 +292,7 @@ export function medicineToLabelItem(
     batchNumber: opts?.batchNumber,
     expiryDate: opts?.expiryDate,
     baseUnitName: med.baseUnitName || 'Piece',
-    mrp: opts?.mrp ?? med.mrp ?? eff.stripPrice ?? eff.piecePrice ?? 0,
+    mrp: resolvedMrp,
     piecePrice: eff.piecePrice,
     stripPrice: eff.stripPrice,
     boxPrice: eff.boxPrice,

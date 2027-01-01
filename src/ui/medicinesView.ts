@@ -374,26 +374,41 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
         hasBox.addEventListener('change', syncConversion);
         hasStrip.addEventListener('change', syncConversion);
 
-        // Auto-fill strip & piece price when entering Box Price (user can still customize separately!)
+        const mrpEl = root.querySelector('#mf-mrp') as HTMLInputElement | null;
+
+        // Auto-sync Box / Strip / Piece / MRP whenever any selling price is edited (works for both Add & Edit!)
         bp.addEventListener('change', () => {
           const boxVal = Number(bp.value) || 0;
-          if (boxVal > 0 && Number(pp.value) === 0) {
+          if (boxVal > 0) {
             const pPerBox = Math.max(1, Number(ppb.value) || 1);
-            pp.value = String(roundMoney(boxVal / pPerBox));
-            if (hasStrip.checked) sp.value = String(roundMoney(boxVal / Math.max(1, Number(spb.value) || 1)));
+            const sPerBox = Math.max(1, Number(spb.value) || 1);
+            const calcPc = roundMoney(boxVal / pPerBox);
+            const calcStrip = hasStrip.checked ? roundMoney(boxVal / sPerBox) : 0;
+            pp.value = String(calcPc);
+            if (hasStrip.checked) sp.value = String(calcStrip);
+            if (mrpEl) mrpEl.value = String(hasStrip.checked ? calcStrip : calcPc);
             syncConversion();
           }
         });
-        // Auto-multiply Strip & Box selling prices when Piece Price changes (if 0)
+        sp.addEventListener('change', () => {
+          const stripVal = Number(sp.value) || 0;
+          if (stripVal > 0 && hasStrip.checked) {
+            const pPerStrip = Math.max(1, Number(pps.value) || 1);
+            const sPerBox = Math.max(1, Number(spb.value) || 1);
+            pp.value = String(roundMoney(stripVal / pPerStrip));
+            if (hasBox.checked) bp.value = String(roundMoney(stripVal * sPerBox));
+            if (mrpEl) mrpEl.value = String(roundMoney(stripVal));
+            syncConversion();
+          }
+        });
         pp.addEventListener('change', () => {
           const pcVal = Number(pp.value) || 0;
           if (pcVal > 0) {
-            if (hasStrip.checked && Number(sp.value) === 0) {
-              sp.value = String(roundMoney(pcVal * Math.max(1, Number(pps.value) || 1)));
-            }
-            if (hasBox.checked && Number(bp.value) === 0) {
-              bp.value = String(roundMoney(pcVal * Math.max(1, Number(ppb.value) || 1)));
-            }
+            const calcStrip = hasStrip.checked ? roundMoney(pcVal * Math.max(1, Number(pps.value) || 1)) : 0;
+            const calcBox = hasBox.checked ? roundMoney(pcVal * Math.max(1, Number(ppb.value) || 1)) : 0;
+            if (hasStrip.checked) sp.value = String(calcStrip);
+            if (hasBox.checked) bp.value = String(calcBox);
+            if (mrpEl) mrpEl.value = String(hasStrip.checked ? calcStrip : roundMoney(pcVal));
             syncConversion();
           }
         });
@@ -524,6 +539,26 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
               };
               await db.put('batches', batch);
               await enqueueSyncRecord('batches', batch.id, batch);
+            }
+          } else if (existing) {
+            // Propagate updated selling price / MRP / buy cost to active batches so barcode labels & POS never show stale prices
+            const sellChanged = Math.abs(med.piecePrice - (existing.piecePrice || 0)) > 0.0001;
+            const mrpChanged = Math.abs(med.mrp - (existing.mrp || 0)) > 0.0001;
+            const costChanged = Math.abs(med.purchasePricePiece - (existing.purchasePricePiece || 0)) > 0.0001;
+            if (sellChanged || mrpChanged || costChanged) {
+              const medBatchesToSync = batches.filter((bt) => bt.medicineId === med.id && bt.status !== 'expired');
+              for (const bt of medBatchesToSync) {
+                const updatedBatch: MedicineBatch = {
+                  ...bt,
+                  sellingPricePiece: sellChanged ? med.piecePrice : bt.sellingPricePiece,
+                  mrp: mrpChanged || sellChanged ? med.mrp : bt.mrp,
+                  purchasePricePiece: costChanged ? med.purchasePricePiece : bt.purchasePricePiece,
+                  updatedAt: nowIso,
+                  version: (bt.version || 1) + 1,
+                };
+                await db.put('batches', updatedBatch);
+                await enqueueSyncRecord('batches', updatedBatch.id, updatedBatch);
+              }
             }
           }
 
@@ -930,15 +965,19 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
         if (!m) return;
         const latestBatch = batches
           .filter((bt) => bt.medicineId === m.id)
-          .sort((a, b2) => b2.expiryDate.localeCompare(a.expiryDate))[0];
+          .sort((a, b2) => (b2.updatedAt || b2.expiryDate).localeCompare(a.updatedAt || a.expiryDate))[0];
         openBarcodePrintModal({
           items: [
             medicineToLabelItem(m, {
               batchNumber: latestBatch?.batchNumber,
               expiryDate: latestBatch?.expiryDate,
-              mrp: latestBatch?.mrp || m.mrp,
-              piecePrice: latestBatch?.sellingPricePiece || m.piecePrice,
-              purchasePricePiece: latestBatch?.purchasePricePiece || m.purchasePricePiece,
+              // Always print the latest updated medicine prices & cost code (never stale old batch prices)
+              mrp: m.mrp || latestBatch?.mrp,
+              piecePrice: m.piecePrice || latestBatch?.sellingPricePiece,
+              stripPrice: m.stripPrice,
+              boxPrice: m.boxPrice,
+              purchasePricePiece: m.purchasePricePiece || latestBatch?.purchasePricePiece,
+              purchasePriceBox: m.purchasePriceBox,
               defaultCopies: 1,
             }),
           ],
@@ -1020,13 +1059,16 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
     const labelItems = filtered.map((m) => {
       const latestBatch = batches
         .filter((bt) => bt.medicineId === m.id)
-        .sort((a, b2) => b2.expiryDate.localeCompare(a.expiryDate))[0];
+        .sort((a, b2) => (b2.updatedAt || b2.expiryDate).localeCompare(a.updatedAt || a.expiryDate))[0];
       return medicineToLabelItem(m, {
         batchNumber: latestBatch?.batchNumber,
         expiryDate: latestBatch?.expiryDate,
-        mrp: latestBatch?.mrp || m.mrp,
-        piecePrice: latestBatch?.sellingPricePiece || m.piecePrice,
-        purchasePricePiece: latestBatch?.purchasePricePiece || m.purchasePricePiece,
+        mrp: m.mrp || latestBatch?.mrp,
+        piecePrice: m.piecePrice || latestBatch?.sellingPricePiece,
+        stripPrice: m.stripPrice,
+        boxPrice: m.boxPrice,
+        purchasePricePiece: m.purchasePricePiece || latestBatch?.purchasePricePiece,
+        purchasePriceBox: m.purchasePriceBox,
         defaultCopies: 1,
       });
     });

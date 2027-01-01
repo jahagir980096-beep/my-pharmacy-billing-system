@@ -9,12 +9,11 @@ import { t } from '../i18n/translations';
 import { deriveDistinctUnitBarcodes, medicineToLabelItem, openBarcodePrintModal } from '../services/barcodePrinter';
 import { escHtml } from '../services/receiptRenderer';
 import type { Medicine, MedicineBatch, Purchase, PurchaseItem, Supplier, SupplierPayment } from '../types';
-import { formatAdDate, getTodayDualDate } from '../utils/bsCalendar';
+import { adToBs, formatAdDate, formatBsDate, getTodayDualDate } from '../utils/bsCalendar';
 import { generateId } from '../utils/crypto';
 import { romanizedToNepali } from '../utils/nepaliTransliterate';
 import { calculatePurchasePieces, decomposeStockPieces, roundMoney } from '../utils/unitConversion';
 import { openModal, showToast, type AppContext } from './helpers';
-import { mountDualDatePicker } from './pickers';
 
 export async function renderPurchasesView(container: HTMLElement, ctx: AppContext): Promise<void> {
   const { lang, user, settings } = ctx;
@@ -48,17 +47,44 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
 
   const getMed = (medId: string) => medicines.find((m) => m.id === medId);
 
+  const getDisplayQtyTriplet = (it: PurchaseItem, med?: Medicine) => {
+    const ppb = Math.max(1, med?.piecesPerBox || 1);
+    const pps = Math.max(1, med?.piecesPerStrip || 1);
+    const totalPcs = Math.max(0, Math.floor(it.totalPieces || 0));
+    const dispBox = med?.hasBox ? Math.floor(totalPcs / ppb) : 0;
+    const dispStrip = med?.hasStrip ? Math.floor(totalPcs / pps) : 0;
+    return { dispBox, dispStrip, dispPcs: totalPcs };
+  };
+
+  const applyTotalPiecesToLine = (it: PurchaseItem, med: Medicine, rawTotalPcs: number) => {
+    const totalPcs = Math.max(0, Math.floor(rawTotalPcs || 0));
+    const dec = decomposeStockPieces(totalPcs, med);
+    it.totalPieces = totalPcs;
+    it.boxQty = dec.boxes;
+    it.stripQty = dec.strips;
+    it.pieceQty = dec.pieces;
+  };
+
   const createLineForMedicine = (med: Medicine, seqNum: number, overrides?: Partial<PurchaseItem>): PurchaseItem => {
     const b = overrides?.boxQty ?? (med.hasBox ? 1 : 0);
     const s = overrides?.stripQty ?? (!med.hasBox && med.hasStrip ? 1 : 0);
     const p = overrides?.pieceQty ?? (!med.hasBox && !med.hasStrip ? 1 : 0);
-    const totalPcs = calculatePurchasePieces(med, b, s, p);
+    const totalPcs = overrides?.totalPieces ?? calculatePurchasePieces(med, b, s, p);
+    const dec = decomposeStockPieces(totalPcs, med);
     const pcCost = roundMoney(overrides?.purchasePricePerPiece ?? (med.purchasePricePiece || 0));
     const ppb = Math.max(1, med.piecesPerBox || 1);
-    const boxCost = roundMoney(pcCost * ppb);
+    const boxCost = roundMoney(
+      overrides?.purchasePricePerBox !== undefined
+        ? overrides.purchasePricePerBox
+        : pcCost > 0
+        ? pcCost * ppb
+        : med.purchasePriceBox || 0
+    );
+    const effPcCost = pcCost > 0 ? pcCost : boxCost > 0 ? roundMoney(boxCost / ppb) : 0;
+    const sellPc = roundMoney(overrides?.sellingPricePiece ?? (med.piecePrice || 0));
     const disc = roundMoney(overrides?.discountAmount ?? 0);
     const tax = roundMoney(overrides?.taxAmount ?? 0);
-    const lineTotal = roundMoney(Math.max(0, totalPcs * pcCost - disc + tax));
+    const lineTotal = roundMoney(Math.max(0, totalPcs * effPcCost - disc + tax));
 
     return {
       lineId: generateId('pl'),
@@ -68,14 +94,14 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
       batchNumber: overrides?.batchNumber || makeAutoBatchNo(seqNum),
       mfgDate: overrides?.mfgDate || today.ad,
       expiryDate: overrides?.expiryDate || expDef,
-      boxQty: b,
-      stripQty: s,
-      pieceQty: p,
+      boxQty: dec.boxes,
+      stripQty: dec.strips,
+      pieceQty: dec.pieces,
       totalPieces: totalPcs,
-      purchasePricePerPiece: pcCost,
+      purchasePricePerPiece: effPcCost,
       purchasePricePerBox: boxCost,
-      sellingPricePiece: med.piecePrice,
-      mrp: med.mrp,
+      sellingPricePiece: sellPc,
+      mrp: roundMoney(overrides?.mrp ?? (med.mrp || sellPc)),
       discountAmount: disc,
       taxAmount: tax,
       lineTotal,
@@ -83,18 +109,20 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
     };
   };
 
-  const recomputeLine = (it: PurchaseItem) => {
+  const recomputeLine = (it: PurchaseItem, preserveLineTotal = false) => {
     const med = getMed(it.medicineId);
     if (!med) return;
-    it.boxQty = med.hasBox ? Math.max(0, Math.floor(it.boxQty || 0)) : 0;
-    it.stripQty = med.hasStrip ? Math.max(0, Math.floor(it.stripQty || 0)) : 0;
-    it.pieceQty = Math.max(0, Math.floor(it.pieceQty || 0));
-    it.totalPieces = calculatePurchasePieces(med, it.boxQty, it.stripQty, it.pieceQty);
+    applyTotalPiecesToLine(it, med, it.totalPieces);
     it.purchasePricePerPiece = roundMoney(Math.max(0, it.purchasePricePerPiece || 0));
-    it.purchasePricePerBox = roundMoney(it.purchasePricePerPiece * Math.max(1, med.piecesPerBox || 1));
+    it.purchasePricePerBox = roundMoney(Math.max(0, it.purchasePricePerBox || it.purchasePricePerPiece * Math.max(1, med.piecesPerBox || 1)));
+    it.sellingPricePiece = roundMoney(Math.max(0, it.sellingPricePiece || 0));
     it.discountAmount = roundMoney(Math.max(0, it.discountAmount || 0));
     it.taxAmount = roundMoney(Math.max(0, it.taxAmount || 0));
-    it.lineTotal = roundMoney(Math.max(0, it.totalPieces * it.purchasePricePerPiece - it.discountAmount + it.taxAmount));
+    if (!preserveLineTotal) {
+      it.lineTotal = roundMoney(Math.max(0, it.totalPieces * it.purchasePricePerPiece - it.discountAmount + it.taxAmount));
+    } else {
+      it.lineTotal = roundMoney(Math.max(0, it.lineTotal || 0));
+    }
   };
 
   const getDraftAggregates = () => {
@@ -117,13 +145,25 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
       const stripQty = Math.max(0, Math.floor(it.stripQty || 0));
       if (med) {
         const autoStrips = stripQty > 0 ? stripQty : boxQty > 0 ? boxQty * Math.max(1, med.stripsPerBox || 1) : 1;
+        // If medicine prices were updated MORE RECENTLY than this purchase, print the latest updated prices!
+        const medUpdatedLater = Boolean(med.updatedAt && p.createdAt && med.updatedAt > p.createdAt);
+        const effPiece = medUpdatedLater ? med.piecePrice || it.sellingPricePiece : it.sellingPricePiece || med.piecePrice;
+        const effMrp = medUpdatedLater ? med.mrp || it.mrp : it.mrp || med.mrp;
+        const effCostPc = medUpdatedLater
+          ? med.purchasePricePiece || it.purchasePricePerPiece
+          : it.purchasePricePerPiece || med.purchasePricePiece;
+        const effCostBox = medUpdatedLater
+          ? med.purchasePriceBox || it.purchasePricePerBox
+          : it.purchasePricePerBox || med.purchasePriceBox;
         return medicineToLabelItem(med, {
           batchNumber: it.batchNumber,
           expiryDate: it.expiryDate,
-          mrp: it.mrp || med.mrp,
-          piecePrice: it.sellingPricePiece || med.piecePrice,
-          purchasePricePiece: it.purchasePricePerPiece || med.purchasePricePiece,
-          purchasePriceBox: it.purchasePricePerBox || med.purchasePriceBox,
+          mrp: effMrp,
+          piecePrice: effPiece,
+          stripPrice: medUpdatedLater ? med.stripPrice : undefined,
+          boxPrice: medUpdatedLater ? med.boxPrice : undefined,
+          purchasePricePiece: effCostPc,
+          purchasePriceBox: effCostBox,
           defaultCopies: Math.max(1, Math.min(200, boxQty > 0 ? boxQty : 1)),
           defaultStripCopies: Math.max(1, Math.min(200, autoStrips)),
         });
@@ -478,18 +518,26 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
     });
   };
 
-  const paint = () => {
+  const paint = (focusTarget?: { type: 'row-box'; idx: number } | { type: 'inline-search' }) => {
+    // Clean up any stray floating search menu on re-render
+    document.getElementById('pe-floating-dropdown')?.remove();
+
+    const isEntry = activeTab === 'new_purchase';
     container.innerHTML = `
-      <div class="grid" style="gap:12px;">
-        <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;">
+      <div style="${isEntry ? 'display:flex;flex-direction:column;height:calc(100dvh - 82px);min-height:540px;gap:8px;' : 'display:grid;gap:12px;'}">
+        <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;flex-shrink:0;">
           <div class="tabs-bar" style="margin:0;">
             <button type="button" class="tab-btn ${activeTab === 'new_purchase' ? 'active' : ''}" data-pt="new_purchase">➕ ${lang === 'ne' ? 'नयाँ खरिद Entry' : 'New Purchase Entry'}</button>
             <button type="button" class="tab-btn ${activeTab === 'history' ? 'active' : ''}" data-pt="history">📋 ${lang === 'ne' ? 'खरिद हिस्ट्री' : 'Purchase History'} (${purchases.length})</button>
             <button type="button" class="tab-btn ${activeTab === 'suppliers' ? 'active' : ''}" data-pt="suppliers">🏢 ${lang === 'ne' ? 'सप्लायर र लेजर' : 'Suppliers & Ledger'} (${suppliers.length})</button>
           </div>
-          <button type="button" id="btn-new-sup" class="btn btn-primary btn-sm">+ ${lang === 'ne' ? 'नयाँ सप्लायर' : 'Add Supplier'}</button>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            ${isEntry && purchases.length > 0 ? `<button type="button" id="pe-repeat-last" class="btn btn-outline btn-sm">↻ Repeat Last</button>` : ''}
+            ${isEntry ? `<button type="button" id="pe-bulk-pick" class="btn btn-soft btn-sm">📦 + Add Multiple</button>` : ''}
+            <button type="button" id="btn-new-sup" class="btn btn-primary btn-sm">+ ${lang === 'ne' ? 'नयाँ सप्लायर' : 'Add Supplier'}</button>
+          </div>
         </div>
-        <div id="pur-body"></div>
+        <div id="pur-body" style="${isEntry ? 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;' : ''}"></div>
       </div>`;
 
     container.querySelector('#btn-new-sup')?.addEventListener('click', openAddSupplierModal);
@@ -515,208 +563,240 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
       const dueAmt = roundMoney(Math.max(0, agg.grandTotal - effPaid));
 
       body.innerHTML = `
-        <div class="grid" style="gap:12px;">
-          ${
-            medicines.length === 0
-              ? `<div class="card" style="background:#fffbeb;border:1.5px solid #fde68a;color:#92400e;font-size:12.5px;font-weight:700;">
-                  ⚠ ${lang === 'ne' ? 'पहिले "औषधिहरू (Medicines)" मेनुमा गएर सामान/औषधि थप्नुहोस्, त्यसपछि यहाँबाट एकैचोटि जति पनि स्टक थप्न सकिन्छ।' : 'No medicines added yet. First add products once in the "Medicines" tab — then purchase unlimited items here easily!'}
-                </div>`
-              : ''
-          }
-          <div class="card grid" style="gap:10px;">
-            <div class="grid grid-3">
-              <div class="field"><label>Supplier *</label>
-                <div style="display:flex;gap:6px;">
-                  <select id="pe-sup" class="select" style="flex:1;min-width:0;">
-                    <option value="">-- Select Supplier --</option>
-                    ${suppliers.map((s) => `<option value="${s.id}" ${draftSupId === s.id ? 'selected' : ''}>${escHtml(s.name)} (${escHtml(s.phone)})</option>`).join('')}
-                  </select>
-                  <button type="button" id="pe-quick-sup" class="btn btn-soft btn-sm" title="Add Supplier">+ New</button>
-                </div>
-              </div>
-              <div class="field"><label>Purchase Invoice No. *</label>
-                <div style="display:flex;gap:6px;">
-                  <input id="pe-inv" class="input mono" style="flex:1;min-width:0;" value="${escHtml(draftInvNo)}" placeholder="SUP-INV-001" />
-                  <button type="button" id="pe-auto-inv" class="btn btn-outline btn-sm" title="Auto Invoice Number">Auto</button>
-                </div>
-              </div>
-              <div class="field">
-                <label>${lang === 'ne' ? 'भुक्तानी प्रकार (Payment Mode)' : 'Payment Mode'}</label>
-                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
-                  <button type="button" class="btn btn-sm ${paymentMode === 'cash' ? 'btn-primary' : 'btn-outline'}" data-pmode="cash">💵 ${lang === 'ne' ? 'नगद' : 'Cash'}</button>
-                  <button type="button" class="btn btn-sm ${paymentMode === 'credit' ? 'btn-primary' : 'btn-outline'}" data-pmode="credit">📋 ${lang === 'ne' ? 'उधारो' : 'Credit'}</button>
-                  <button type="button" class="btn btn-sm ${paymentMode === 'partial' ? 'btn-primary' : 'btn-outline'}" data-pmode="partial">🌗 ${lang === 'ne' ? 'आंशिक' : 'Partial'}</button>
-                </div>
+        ${
+          medicines.length === 0
+            ? `<div class="card" style="background:#fffbeb;border:1.5px solid #fde68a;color:#92400e;font-size:12px;font-weight:700;padding:8px 12px;flex-shrink:0;">
+                ⚠ ${lang === 'ne' ? 'पहिले "औषधिहरू (Medicines)" मेनुमा गएर सामान थप्नुहोस्, त्यसपछि यहाँबाट खरिद Entry गर्नुहोस्।' : 'No medicines added yet. First add products once in the "Medicines" tab — then purchase unlimited items here!'}
+              </div>`
+            : ''
+        }
+
+        <!-- COMPACT SINGLE-ROW SUPPLIER / INVOICE / DATE / PAYMENT BAR -->
+        <div class="card" style="padding:8px 12px;flex-shrink:0;">
+          <div style="display:grid;grid-template-columns:minmax(190px,1.5fr) minmax(150px,1fr) minmax(210px,1.15fr) minmax(195px,1fr);gap:8px;align-items:end;">
+            <div class="field" style="gap:2px;">
+              <label style="font-size:10.5px;">Supplier *</label>
+              <div style="display:flex;gap:4px;">
+                <select id="pe-sup" class="select" style="flex:1;min-width:0;padding:4px 8px;height:32px;">
+                  <option value="">-- Select Supplier --</option>
+                  ${suppliers.map((s) => `<option value="${s.id}" ${draftSupId === s.id ? 'selected' : ''}>${escHtml(s.name)} (${escHtml(s.phone)})</option>`).join('')}
+                </select>
+                <button type="button" id="pe-quick-sup" class="btn btn-soft btn-sm" style="padding:4px 8px;height:32px;" title="Add Supplier">+</button>
               </div>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
-              <div id="pe-date-host" style="flex:1;min-width:260px;"></div>
-              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-                <div class="field" style="width:150px;">
-                  <label>${lang === 'ne' ? 'अहिले तिरेको (Paid)' : 'Paid Now (Rs.)'}</label>
-                  <input id="pe-paid" type="number" step="0.01" min="0" class="input tabular-nums" value="${effPaid.toFixed(2)}" ${paymentMode !== 'partial' ? 'readonly style="background:#f8fafc;"' : ''} />
-                </div>
-                <div>
-                  <div style="font-size:10.5px;color:#64748b;font-weight:700;">${lang === 'ne' ? 'बाँकी (Due)' : 'Due Balance'}</div>
-                  <div id="pe-due-val" class="tabular-nums" style="font-size:15px;font-weight:900;color:${dueAmt > 0 ? '#be123c' : '#047857'};">${cur} ${dueAmt.toFixed(2)}</div>
-                </div>
+            <div class="field" style="gap:2px;">
+              <label style="font-size:10.5px;">Purchase Invoice No. *</label>
+              <div style="display:flex;gap:4px;">
+                <input id="pe-inv" class="input mono" style="flex:1;min-width:0;padding:4px 7px;height:32px;" value="${escHtml(draftInvNo)}" placeholder="PUR-001" />
+                <button type="button" id="pe-auto-inv" class="btn btn-outline btn-sm" style="padding:4px 7px;height:32px;" title="Auto Invoice Number">Auto</button>
+              </div>
+            </div>
+            <div class="field" style="gap:2px;">
+              <label style="font-size:10.5px;">Date (AD / <span id="pe-bs-label" style="color:#be185d;font-weight:800;">${escHtml(purDateBs)} BS</span>)</label>
+              <input id="pe-date-ad" type="date" class="input" style="padding:4px 7px;height:32px;" value="${escHtml(purDateAd)}" />
+            </div>
+            <div class="field" style="gap:2px;">
+              <label style="font-size:10.5px;">Payment Mode</label>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;">
+                <button type="button" class="btn btn-sm ${paymentMode === 'cash' ? 'btn-primary' : 'btn-outline'}" style="height:32px;padding:0 6px;" data-pmode="cash">💵 Cash</button>
+                <button type="button" class="btn btn-sm ${paymentMode === 'credit' ? 'btn-primary' : 'btn-outline'}" style="height:32px;padding:0 6px;" data-pmode="credit">📋 Credit</button>
+                <button type="button" class="btn btn-sm ${paymentMode === 'partial' ? 'btn-primary' : 'btn-outline'}" style="height:32px;padding:0 6px;" data-pmode="partial">🌗 Part</button>
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- SUPER FAST BULK ADD BAR (Add Unlimited Products in Seconds!) -->
-          <div class="card-pink grid" style="gap:8px;padding:12px;">
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
-              <strong style="font-size:13px;color:#831843;">⚡ ${
-                lang === 'ne'
-                  ? 'छिटो सामान थप्नुहोस् (एकपटकमा जति पनि — Batch & Expiry मात्र बदल्नुहोस्)'
-                  : 'Quick Add Unlimited Items (Just change Batch No, Expiry Date & Qty in table below!)'
-              }</strong>
-              <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                ${purchases.length > 0 ? `<button type="button" id="pe-repeat-last" class="btn btn-outline btn-sm">↻ Repeat Last Purchase</button>` : ''}
-                <button type="button" id="pe-bulk-pick" class="btn btn-primary btn-sm">📦 + Add Multiple Items</button>
-              </div>
-            </div>
-            <div style="position:relative;">
-              <input id="pe-quick-search" type="text" class="input" value="${escHtml(quickSearch)}" placeholder="🔍 Search Medicine Name, Generic or Scan Barcode → press Enter or click to add instantly..." autocomplete="off" />
-              <div id="pe-search-results" style="display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;background:#fff;border:1.5px solid #f472b6;border-radius:10px;box-shadow:0 10px 25px rgba(131,24,67,0.15);z-index:40;max-height:240px;overflow-y:auto;"></div>
-            </div>
+        <!-- FULL-HEIGHT INTERNAL-SCROLL PURCHASE ITEMS SPREADSHEET (10-15+ / UNLIMITED ITEMS) -->
+        <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column;padding:0;overflow:hidden;">
+          <div id="pe-table-scroll" style="flex:1;min-height:0;overflow-y:auto;overflow-x:auto;">
+            <table class="data-table" style="border-collapse:separate;border-spacing:0;width:100%;">
+              <thead>
+                <tr style="position:sticky;top:0;z-index:8;background:#fff1f5;">
+                  <th style="min-width:195px;padding:7px 8px;border-bottom:1.5px solid #fbcfe8;"># / Medicine (सामान)</th>
+                  <th style="width:94px;padding:7px 5px;border-bottom:1.5px solid #fbcfe8;">Batch *</th>
+                  <th style="width:118px;padding:7px 5px;border-bottom:1.5px solid #fbcfe8;">Expiry *</th>
+                  <th style="width:62px;padding:7px 4px;border-bottom:1.5px solid #fbcfe8;text-align:center;">Box</th>
+                  <th style="width:62px;padding:7px 4px;border-bottom:1.5px solid #fbcfe8;text-align:center;">Strip</th>
+                  <th style="width:68px;padding:7px 4px;border-bottom:1.5px solid #fbcfe8;text-align:center;">Pcs/Tab</th>
+                  <th style="width:130px;padding:7px 5px;border-bottom:1.5px solid #fbcfe8;">Buy Cost (/Box & /Pc)</th>
+                  <th style="width:130px;padding:7px 5px;border-bottom:1.5px solid #fbcfe8;">Sell Price (/Pc & /Box)</th>
+                  <th style="width:100px;padding:7px 5px;border-bottom:1.5px solid #fbcfe8;text-align:right;">Total (${cur})</th>
+                  <th style="width:76px;padding:7px 6px;border-bottom:1.5px solid #fbcfe8;text-align:right;">Profit</th>
+                </tr>
+              </thead>
+              <tbody id="pe-rows-body">
+                ${draftItems
+                  .map((it, idx) => {
+                    const med = getMed(it.medicineId);
+                    const hasBox = med ? med.hasBox : true;
+                    const hasStrip = med ? med.hasStrip : true;
+                    const spb = Math.max(1, med?.stripsPerBox || 1);
+                    const pps = Math.max(1, med?.piecesPerStrip || 1);
+                    const ppb = Math.max(1, med?.piecesPerBox || 1);
+                    const unitName = med?.baseUnitName || 'Pc';
+                    const curPcs = getMedStockPcs(it.medicineId);
+                    const { dispBox, dispStrip, dispPcs } = getDisplayQtyTriplet(it, med);
+                    const sellBox = roundMoney((it.sellingPricePiece || 0) * ppb);
+                    const estLineSale = roundMoney(it.totalPieces * (it.sellingPricePiece || 0));
+                    const estLineProfit = roundMoney(estLineSale - it.lineTotal);
+                    const pct = estLineSale > 0 ? roundMoney((estLineProfit / estLineSale) * 100) : 0;
+                    const itNe = (it.medicineNameNe || '').trim() || romanizedToNepali(it.medicineName);
+                    const packDesc = hasBox
+                      ? hasStrip
+                        ? `1B=${spb}S×${pps}${unitName.slice(0, 3)}`
+                        : `1B=${ppb}${unitName.slice(0, 3)}`
+                      : hasStrip
+                      ? `1S=${pps}${unitName.slice(0, 3)}`
+                      : `1 ${unitName}`;
+
+                    return `<tr data-row="${it.lineId}">
+                      <td style="padding:5px 8px;">
+                        <div style="font-weight:800;font-size:12px;color:#0f172a;line-height:1.2;">${idx + 1}. ${escHtml(it.medicineName)}</div>
+                        ${itNe && itNe !== it.medicineName ? `<div style="font-size:10.5px;font-weight:700;color:#831843;line-height:1.15;">${escHtml(itNe)}</div>` : ''}
+                        <div style="font-size:10px;color:#64748b;">${escHtml(packDesc)} • Stock: ${curPcs}</div>
+                      </td>
+                      <td style="padding:5px 4px;"><input type="text" class="input mono" style="padding:3px 5px;font-size:11.5px;height:28px;" data-fld="batch" data-idx="${idx}" value="${escHtml(it.batchNumber)}" /></td>
+                      <td style="padding:5px 4px;"><input type="date" class="input" style="padding:3px 4px;font-size:11px;height:28px;" data-fld="exp" data-idx="${idx}" value="${escHtml(it.expiryDate)}" /></td>
+                      <td style="padding:5px 3px;">
+                        ${
+                          hasBox
+                            ? `<input type="number" min="0" class="input tabular-nums" style="width:56px;padding:3px 4px;font-size:12px;font-weight:800;text-align:center;height:28px;" data-fld="box" data-idx="${idx}" value="${dispBox}" title="Boxes (auto-fills Strip & Pcs)" />`
+                            : `<div style="text-align:center;color:#cbd5e1;font-size:11px;">—</div>`
+                        }
+                      </td>
+                      <td style="padding:5px 3px;">
+                        ${
+                          hasStrip
+                            ? `<input type="number" min="0" class="input tabular-nums" style="width:56px;padding:3px 4px;font-size:12px;font-weight:700;text-align:center;height:28px;background:#fffafd;" data-fld="strip" data-idx="${idx}" value="${dispStrip}" title="Total Strips (auto-calculated from Box)" />`
+                            : `<div style="text-align:center;color:#cbd5e1;font-size:11px;">—</div>`
+                        }
+                      </td>
+                      <td style="padding:5px 3px;">
+                        <input type="number" min="0" class="input tabular-nums" style="width:62px;padding:3px 4px;font-size:12px;font-weight:800;color:#047857;text-align:center;height:28px;background:#f0fdf4;" data-fld="piece" data-idx="${idx}" value="${dispPcs}" title="Total ${escHtml(unitName)}s added to stock" />
+                      </td>
+                      <td style="padding:5px 4px;">
+                        <div style="display:flex;gap:3px;align-items:center;">
+                          ${
+                            hasBox
+                              ? `<input type="number" step="0.01" min="0" class="input tabular-nums" style="width:64px;padding:3px 4px;font-size:11.5px;height:28px;" data-fld="costbox" data-idx="${idx}" value="${it.purchasePricePerBox}" placeholder="/Box" title="Buy Cost per Box" />`
+                              : ''
+                          }
+                          <input type="number" step="0.01" min="0" class="input tabular-nums" style="width:58px;padding:3px 4px;font-size:11.5px;height:28px;" data-fld="costpc" data-idx="${idx}" value="${it.purchasePricePerPiece}" placeholder="/Pc" title="Buy Cost per ${escHtml(unitName)}" />
+                        </div>
+                      </td>
+                      <td style="padding:5px 4px;">
+                        <div style="display:flex;gap:3px;align-items:center;">
+                          <input type="number" step="0.01" min="0" class="input tabular-nums" style="width:58px;padding:3px 4px;font-size:11.5px;height:28px;border-color:#93c5fd;" data-fld="sellpc" data-idx="${idx}" value="${it.sellingPricePiece}" placeholder="/Pc" title="Selling Price per ${escHtml(unitName)} (saves to Medicine)" />
+                          ${
+                            hasBox
+                              ? `<input type="number" step="0.01" min="0" class="input tabular-nums" style="width:64px;padding:3px 4px;font-size:11.5px;height:28px;border-color:#93c5fd;" data-fld="sellbox" data-idx="${idx}" value="${sellBox}" placeholder="/Box" title="Selling Price per Box (auto-syncs /Pc & /Strip)" />`
+                              : ''
+                          }
+                        </div>
+                      </td>
+                      <td style="padding:5px 4px;">
+                        <input type="number" step="0.01" min="0" class="input tabular-nums" style="width:92px;padding:3px 5px;font-size:12px;font-weight:900;text-align:right;height:28px;background:#fffbeb;border-color:#f59e0b;" data-fld="linetotal" data-idx="${idx}" value="${it.lineTotal.toFixed(2)}" title="Line Total (Enter amount → auto-calculates Cost; press Enter for next item)" />
+                      </td>
+                      <td style="padding:5px 6px;text-align:right;white-space:nowrap;">
+                        <div id="row-prof-${idx}" class="tabular-nums" style="font-weight:800;font-size:11px;color:${estLineProfit >= 0 ? '#047857' : '#be123c'};line-height:1.15;">${estLineProfit >= 0 ? '+' : ''}${estLineProfit.toFixed(0)} <span style="font-size:9.5px;">(${pct.toFixed(0)}%)</span></div>
+                        <div style="margin-top:2px;display:inline-flex;gap:3px;">
+                          <button type="button" class="btn btn-outline btn-sm" style="padding:1px 5px;font-size:10px;" title="Duplicate Row (2nd Batch)" data-dup="${idx}">⧉</button>
+                          <button type="button" class="btn btn-danger-soft btn-sm" style="padding:1px 5px;font-size:10px;" title="Remove" data-rml="${it.lineId}">✕</button>
+                        </div>
+                      </td>
+                    </tr>`;
+                  })
+                  .join('')}
+
+                <!-- ALWAYS-OPEN NEXT ITEM ENTRY ROW (Press Enter after Line Total to jump straight here!) -->
+                <tr id="pe-next-entry-row" style="background:#fdf2f8;">
+                  <td colspan="10" style="padding:7px 8px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="badge badge-pink tabular-nums" style="flex-shrink:0;">#${draftItems.length + 1}</span>
+                      <input id="pe-inline-search" type="text" class="input" style="flex:1;height:32px;padding:4px 10px;background:#fff;border:1.5px solid #f472b6;font-weight:700;" value="${escHtml(quickSearch)}" placeholder="🔍 ${
+                        lang === 'ne'
+                          ? 'अर्को सामानको नाम टाइप वा बारकोड स्क्यान गर्नुहोस् → Enter थिच्नुहोस् (असीमित सामान)...'
+                          : 'यहाँ दवा का नाम लिखें या बारकोड स्कैन करें → Enter दबाते ही नया कॉलम जुड़ जाएगा (Unlimited Items)...'
+                      }" autocomplete="off" />
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
 
-          <!-- INLINE EDITABLE UNLIMITED ITEMS TABLE -->
-          <div class="card">
-            <div class="section-head" style="flex-wrap:wrap;gap:8px;">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-                <h3 class="section-title">Purchase Items (${draftItems.length})</h3>
-                <span id="pe-sum-stock" class="badge badge-green">📦 +${agg.totalPcs} pcs (${agg.totalBoxes}B + ${agg.totalStrips}S + ${agg.totalLoose}P)</span>
-              </div>
-              <div id="pe-sum-money" style="display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;font-weight:800;" class="tabular-nums">
-                <span style="color:#500724;">Cost: ${cur} ${agg.grandTotal.toFixed(2)}</span>
-                <span style="color:#0369a1;">Est. Sale: ${cur} ${agg.estSale.toFixed(2)}</span>
-                <span style="color:${agg.estProfit >= 0 ? '#047857' : '#be123c'};">Est. Profit: ${agg.estProfit >= 0 ? '+' : ''}${cur} ${agg.estProfit.toFixed(2)} (${agg.estMarginPct.toFixed(1)}%)</span>
-              </div>
+          <!-- STICKY BOTTOM PURCHASE BILL TOTAL & SAVE BAR (ALWAYS VISIBLE) -->
+          <div style="flex-shrink:0;border-top:2px solid #fbcfe8;background:linear-gradient(180deg,#fff5f8 0%,#ffffff 100%);padding:9px 12px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+              ${draftItems.length > 0 ? `<button type="button" id="pe-clear" class="btn btn-danger-soft btn-sm">Clear</button>` : ''}
+              <span id="pe-sum-stock" class="badge badge-green tabular-nums" style="font-size:11.5px;">📦 ${draftItems.length} items • +${agg.totalPcs} pcs (${agg.totalBoxes}B + ${agg.totalStrips}S + ${agg.totalLoose}P)</span>
+              <span id="pe-sum-profit" class="tabular-nums" style="font-size:11.5px;font-weight:800;color:${agg.estProfit >= 0 ? '#047857' : '#be123c'};">
+                Est. Sale: ${cur} ${agg.estSale.toFixed(2)} • Profit: ${agg.estProfit >= 0 ? '+' : ''}${cur} ${agg.estProfit.toFixed(2)} (${agg.estMarginPct.toFixed(1)}%)
+              </span>
             </div>
 
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th style="min-width:170px;">Medicine (Stock)</th>
-                    <th style="width:120px;">Batch No *</th>
-                    <th style="width:130px;">Expiry Date *</th>
-                    <th style="min-width:185px;">Qty (Box / Strip / Pc)</th>
-                    <th style="min-width:165px;">Buy Cost (Box / Pc)</th>
-                    <th style="width:105px;">Total Pcs</th>
-                    <th style="width:120px;">Est. Profit</th>
-                    <th style="width:105px;">Line Total</th>
-                    <th style="width:70px;text-align:right;"></th>
-                  </tr>
-                </thead>
-                <tbody id="pe-rows-body">
-                  ${
-                    draftItems.length === 0
-                      ? `<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:28px;font-size:12.5px;">Search a medicine above or click <strong>"📦 + Add Multiple Items"</strong> to add unlimited products in one go.</td></tr>`
-                      : draftItems
-                          .map((it, idx) => {
-                            const med = getMed(it.medicineId);
-                            const hasBox = med ? med.hasBox : true;
-                            const hasStrip = med ? med.hasStrip : true;
-                            const unitName = med?.baseUnitName || 'Pc';
-                            const curPcs = getMedStockPcs(it.medicineId);
-                            const estLineSale = roundMoney(it.totalPieces * (it.sellingPricePiece || 0));
-                            const estLineProfit = roundMoney(estLineSale - it.lineTotal);
-                            const pct = estLineSale > 0 ? roundMoney((estLineProfit / estLineSale) * 100) : 0;
-                            const itNe = (it.medicineNameNe || '').trim() || romanizedToNepali(it.medicineName);
-                            return `<tr data-row="${it.lineId}">
-                              <td>
-                                <div style="font-weight:800;font-size:12px;color:#0f172a;">${idx + 1}. ${escHtml(it.medicineName)}</div>
-                                ${itNe && itNe !== it.medicineName ? `<div style="font-size:11px;font-weight:700;color:#831843;">${escHtml(itNe)}</div>` : ''}
-                                <div style="font-size:10.5px;color:#64748b;">Stock: ${curPcs} pcs • Sell: ${cur}${(it.sellingPricePiece || 0).toFixed(2)}/${escHtml(unitName)}</div>
-                              </td>
-                              <td><input type="text" class="input mono" style="padding:4px 6px;font-size:11.5px;" data-fld="batch" data-idx="${idx}" value="${escHtml(it.batchNumber)}" /></td>
-                              <td><input type="date" class="input" style="padding:4px 5px;font-size:11.5px;" data-fld="exp" data-idx="${idx}" value="${escHtml(it.expiryDate)}" /></td>
-                              <td>
-                                <div style="display:flex;gap:4px;align-items:center;">
-                                  ${hasBox ? `<label style="font-size:9.5px;color:#64748b;display:flex;flex-direction:column;">Box<input type="number" min="0" class="input tabular-nums" style="width:54px;padding:3px 5px;font-size:11.5px;" data-fld="box" data-idx="${idx}" value="${it.boxQty}" /></label>` : ''}
-                                  ${hasStrip ? `<label style="font-size:9.5px;color:#64748b;display:flex;flex-direction:column;">Strip<input type="number" min="0" class="input tabular-nums" style="width:54px;padding:3px 5px;font-size:11.5px;" data-fld="strip" data-idx="${idx}" value="${it.stripQty}" /></label>` : ''}
-                                  <label style="font-size:9.5px;color:#64748b;display:flex;flex-direction:column;">${escHtml(unitName.slice(0, 5))}<input type="number" min="0" class="input tabular-nums" style="width:54px;padding:3px 5px;font-size:11.5px;" data-fld="piece" data-idx="${idx}" value="${it.pieceQty}" /></label>
-                                </div>
-                              </td>
-                              <td>
-                                <div style="display:flex;gap:4px;align-items:center;">
-                                  ${hasBox ? `<label style="font-size:9.5px;color:#64748b;display:flex;flex-direction:column;">/Box<input type="number" step="0.01" min="0" class="input tabular-nums" style="width:72px;padding:3px 5px;font-size:11.5px;" data-fld="costbox" data-idx="${idx}" value="${it.purchasePricePerBox}" /></label>` : ''}
-                                  <label style="font-size:9.5px;color:#64748b;display:flex;flex-direction:column;">/Pc<input type="number" step="0.01" min="0" class="input tabular-nums" style="width:72px;padding:3px 5px;font-size:11.5px;" data-fld="costpc" data-idx="${idx}" value="${it.purchasePricePerPiece}" /></label>
-                                </div>
-                              </td>
-                              <td class="tabular-nums" id="row-pcs-${idx}" style="font-weight:800;color:#047857;">+${it.totalPieces} pcs</td>
-                              <td class="tabular-nums" id="row-prof-${idx}" style="font-weight:800;font-size:11.5px;color:${estLineProfit >= 0 ? '#047857' : '#be123c'};">${estLineProfit >= 0 ? '+' : ''}${cur} ${estLineProfit.toFixed(0)}<div style="font-size:10px;">${pct.toFixed(1)}%</div></td>
-                              <td class="tabular-nums" id="row-tot-${idx}" style="font-weight:900;">${cur} ${it.lineTotal.toFixed(2)}</td>
-                              <td style="text-align:right;white-space:nowrap;">
-                                <button type="button" class="btn btn-outline btn-sm" style="padding:3px 6px;" title="Duplicate Row (2nd Batch)" data-dup="${idx}">⧉</button>
-                                <button type="button" class="btn btn-danger-soft btn-sm" style="padding:3px 6px;" title="Remove" data-rml="${it.lineId}">✕</button>
-                              </td>
-                            </tr>`;
-                          })
-                          .join('')
-                  }
-                </tbody>
-              </table>
-            </div>
-
-            <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                ${draftItems.length > 0 ? `<button type="button" id="pe-clear" class="btn btn-danger-soft btn-sm">Clear List</button>` : ''}
-                <span style="font-size:11.5px;color:#64748b;font-weight:600;">
-                  ${lang === 'ne' ? 'सेभ गर्दा सबै सामानको स्टक स्वतः बढ्छ।' : 'All rows are saved atomically into stock & supplier ledger.'}
-                </span>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+              <div class="tabular-nums" style="text-align:right;padding:4px 10px;background:#fff;border:1.5px solid #f472b6;border-radius:10px;">
+                <div style="font-size:10px;font-weight:800;color:#831843;text-transform:uppercase;">${lang === 'ne' ? 'कुल खरिद बिल (Total Bill)' : 'Total Purchase Bill'}</div>
+                <div id="pe-grand-total" style="font-size:18px;font-weight:900;color:#500724;line-height:1.15;">${cur} ${agg.grandTotal.toFixed(2)}</div>
               </div>
-              <button type="button" id="pe-save" class="btn btn-primary" ${draftItems.length === 0 ? 'disabled' : ''}>
-                ✓ ${lang === 'ne' ? 'खरिद सेभ गर्नुहोस् (स्टक स्वतः बढ्छ)' : `Save Purchase (${draftItems.length} items) & Auto-Add Stock`}
+
+              <div style="display:flex;align-items:center;gap:6px;">
+                <div class="field" style="width:112px;gap:1px;">
+                  <label style="font-size:10px;">Paid (${cur})</label>
+                  <input id="pe-paid" type="number" step="0.01" min="0" class="input tabular-nums" style="height:32px;padding:3px 6px;font-weight:800;" value="${effPaid.toFixed(2)}" ${paymentMode !== 'partial' ? 'readonly style="height:32px;padding:3px 6px;font-weight:800;background:#f8fafc;"' : ''} />
+                </div>
+                <div class="tabular-nums" style="min-width:78px;">
+                  <div style="font-size:10px;color:#64748b;font-weight:700;">Due</div>
+                  <div id="pe-due-val" style="font-size:13px;font-weight:900;color:${dueAmt > 0 ? '#be123c' : '#047857'};">${cur} ${dueAmt.toFixed(2)}</div>
+                </div>
+              </div>
+
+              <button type="button" id="pe-save" class="btn btn-primary" style="height:38px;padding:0 16px;font-weight:900;" ${draftItems.length === 0 ? 'disabled' : ''}>
+                ✓ ${lang === 'ne' ? 'खरिद सेभ र स्टक थप्नुहोस्' : `Save Purchase (${draftItems.length})`}
               </button>
             </div>
           </div>
         </div>`;
 
-      mountDualDatePicker(
-        body.querySelector('#pe-date-host') as HTMLElement,
-        lang === 'ne' ? 'खरिद मिति (Purchase Date - BS & AD)' : 'Purchase Date (BS & AD)',
-        purDateAd,
-        lang,
-        (ad, bs) => {
-          purDateAd = ad;
-          purDateBs = bs;
-        }
-      );
+      // Compact AD date picker -> automatically updates BS date label
+      body.querySelector('#pe-date-ad')?.addEventListener('change', (e) => {
+        const val = (e.target as HTMLInputElement).value;
+        if (!val) return;
+        purDateAd = val;
+        purDateBs = formatBsDate(adToBs(val), 'en');
+        const bsLbl = body.querySelector('#pe-bs-label');
+        if (bsLbl) bsLbl.textContent = `${purDateBs} BS`;
+      });
 
-      // Helper to refresh live row & header totals without losing input focus!
+      // Helper to refresh live row & bottom totals WITHOUT losing input focus!
       const refreshTotalsOnly = (rowIdx?: number) => {
         if (rowIdx !== undefined) {
           const it = draftItems[rowIdx];
           if (it) {
-            const pcsCell = body.querySelector(`#row-pcs-${rowIdx}`);
             const profCell = body.querySelector(`#row-prof-${rowIdx}`);
-            const totCell = body.querySelector(`#row-tot-${rowIdx}`);
-            if (pcsCell) pcsCell.textContent = `+${it.totalPieces} pcs`;
-            if (totCell) totCell.textContent = `${cur} ${it.lineTotal.toFixed(2)}`;
             if (profCell) {
               const estLineSale = roundMoney(it.totalPieces * (it.sellingPricePiece || 0));
               const estLineProfit = roundMoney(estLineSale - it.lineTotal);
               const pct = estLineSale > 0 ? roundMoney((estLineProfit / estLineSale) * 100) : 0;
-              profCell.setAttribute('style', `font-weight:800;font-size:11.5px;color:${estLineProfit >= 0 ? '#047857' : '#be123c'};`);
-              profCell.innerHTML = `${estLineProfit >= 0 ? '+' : ''}${cur} ${estLineProfit.toFixed(0)}<div style="font-size:10px;">${pct.toFixed(1)}%</div>`;
+              profCell.setAttribute('style', `font-weight:800;font-size:11px;color:${estLineProfit >= 0 ? '#047857' : '#be123c'};line-height:1.15;`);
+              profCell.innerHTML = `${estLineProfit >= 0 ? '+' : ''}${estLineProfit.toFixed(0)} <span style="font-size:9.5px;">(${pct.toFixed(0)}%)</span>`;
             }
           }
         }
         const a = getDraftAggregates();
         const stockBadge = body.querySelector('#pe-sum-stock');
-        if (stockBadge) stockBadge.textContent = `📦 +${a.totalPcs} pcs (${a.totalBoxes}B + ${a.totalStrips}S + ${a.totalLoose}P)`;
-        const moneyEl = body.querySelector('#pe-sum-money');
-        if (moneyEl) {
-          moneyEl.innerHTML = `
-            <span style="color:#500724;">Cost: ${cur} ${a.grandTotal.toFixed(2)}</span>
-            <span style="color:#0369a1;">Est. Sale: ${cur} ${a.estSale.toFixed(2)}</span>
-            <span style="color:${a.estProfit >= 0 ? '#047857' : '#be123c'};">Est. Profit: ${a.estProfit >= 0 ? '+' : ''}${cur} ${a.estProfit.toFixed(2)} (${a.estMarginPct.toFixed(1)}%)</span>`;
+        if (stockBadge) {
+          stockBadge.textContent = `📦 ${draftItems.length} items • +${a.totalPcs} pcs (${a.totalBoxes}B + ${a.totalStrips}S + ${a.totalLoose}P)`;
         }
+        const profEl = body.querySelector<HTMLElement>('#pe-sum-profit');
+        if (profEl) {
+          profEl.style.color = a.estProfit >= 0 ? '#047857' : '#be123c';
+          profEl.textContent = `Est. Sale: ${cur} ${a.estSale.toFixed(2)} • Profit: ${a.estProfit >= 0 ? '+' : ''}${cur} ${a.estProfit.toFixed(2)} (${a.estMarginPct.toFixed(1)}%)`;
+        }
+        const gtEl = body.querySelector('#pe-grand-total');
+        if (gtEl) gtEl.textContent = `${cur} ${a.grandTotal.toFixed(2)}`;
+
         const paidInput = body.querySelector('#pe-paid') as HTMLInputElement | null;
         const nextPaid =
           paymentMode === 'cash'
@@ -733,13 +813,26 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
         }
       };
 
-      // Quick search dropdown (instant unlimited add)
-      const qInput = body.querySelector('#pe-quick-search') as HTMLInputElement;
-      const qRes = body.querySelector('#pe-search-results') as HTMLElement;
-      const renderQuickResults = () => {
+      // Inline bottom-row search with floating portal dropdown (never clipped by table scroll!)
+      const qInput = body.querySelector('#pe-inline-search') as HTMLInputElement;
+      const tableScroll = body.querySelector('#pe-table-scroll') as HTMLElement;
+
+      const closeFloatingDropdown = () => {
+        document.getElementById('pe-floating-dropdown')?.remove();
+      };
+
+      const addMedicineInline = (med: Medicine) => {
+        closeFloatingDropdown();
+        const newIdx = draftItems.length;
+        draftItems.push(createLineForMedicine(med, newIdx + 1));
+        quickSearch = '';
+        paint({ type: 'row-box', idx: newIdx });
+      };
+
+      const renderInlineSearchDropdown = () => {
         const q = qInput.value.trim().toLowerCase();
         if (!q) {
-          qRes.style.display = 'none';
+          closeFloatingDropdown();
           return;
         }
         const hits = medicines
@@ -750,65 +843,104 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
               mNe.includes(q) ||
               m.genericName.toLowerCase().includes(q) ||
               m.companyName.toLowerCase().includes(q) ||
-              m.barcode.toLowerCase().includes(q)
+              m.barcode.toLowerCase().includes(q) ||
+              (m.boxBarcode || '').toLowerCase().includes(q) ||
+              (m.stripBarcode || '').toLowerCase().includes(q)
             );
           })
           .slice(0, 15);
+
+        let drop = document.getElementById('pe-floating-dropdown');
+        if (!drop) {
+          drop = document.createElement('div');
+          drop.id = 'pe-floating-dropdown';
+          document.body.appendChild(drop);
+        }
+
+        const rect = qInput.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom - 12;
+        const dropMaxH = 240;
+        const openUpward = spaceBelow < 160 && rect.top > 200;
+        drop.setAttribute(
+          'style',
+          `position:fixed;left:${rect.left}px;width:${Math.max(rect.width, 320)}px;${
+            openUpward ? `bottom:${window.innerHeight - rect.top + 4}px;` : `top:${rect.bottom + 4}px;`
+          }max-height:${dropMaxH}px;overflow-y:auto;background:#fff;border:1.5px solid #f472b6;border-radius:10px;box-shadow:0 12px 28px rgba(131,24,67,0.2);z-index:9999;`
+        );
+
         if (hits.length === 0) {
-          qRes.innerHTML = `<div style="padding:10px 12px;font-size:12px;color:#94a3b8;">No medicine found for "${escHtml(qInput.value)}"</div>`;
+          drop.innerHTML = `<div style="padding:10px 12px;font-size:12px;color:#94a3b8;">No medicine found for "${escHtml(qInput.value)}"</div>`;
         } else {
-          qRes.innerHTML = hits
+          drop.innerHTML = hits
             .map((m) => {
               const pcs = getMedStockPcs(m.id);
               const mNe = (m.nameNe || '').trim() || romanizedToNepali(m.name);
-              return `<button type="button" data-qadd="${m.id}" style="width:100%;text-align:left;border:none;border-bottom:1px solid #fce7f3;background:#fff;padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <span><strong style="color:#0f172a;">${escHtml(m.name)}</strong>${mNe && mNe !== m.name ? ` <span style="font-size:11.5px;font-weight:700;color:#831843;">/ ${escHtml(mNe)}</span>` : ''} <span style="color:#be185d;">${escHtml(m.strength)}</span> <span style="font-size:11px;color:#64748b;">${escHtml(m.genericName || '')}</span></span>
-                <span class="tabular-nums" style="font-size:11px;font-weight:800;color:${pcs > 0 ? '#047857' : '#be123c'};">Stock: ${pcs} pcs • + Add</span>
+              const pack = m.hasBox
+                ? m.hasStrip
+                  ? `1B=${m.stripsPerBox}S×${m.piecesPerStrip}P`
+                  : `1B=${m.piecesPerBox}P`
+                : m.hasStrip
+                ? `1S=${m.piecesPerStrip}P`
+                : m.baseUnitName;
+              return `<button type="button" data-qadd="${m.id}" style="width:100%;text-align:left;border:none;border-bottom:1px solid #fce7f3;background:#fff;padding:7px 11px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <span><strong style="color:#0f172a;font-size:12.5px;">${escHtml(m.name)}</strong>${mNe && mNe !== m.name ? ` <span style="font-size:11px;font-weight:700;color:#831843;">/ ${escHtml(mNe)}</span>` : ''} <span style="color:#be185d;font-size:11px;">${escHtml(m.strength)}</span> <span style="font-size:10.5px;color:#64748b;">(${escHtml(pack)})</span></span>
+                <span class="tabular-nums" style="font-size:11px;font-weight:800;color:${pcs > 0 ? '#047857' : '#be123c'};white-space:nowrap;">Stock: ${pcs} • + Add</span>
               </button>`;
             })
             .join('');
-          qRes.querySelectorAll<HTMLButtonElement>('[data-qadd]').forEach((btn) => {
-            btn.addEventListener('click', () => {
+          drop.querySelectorAll<HTMLButtonElement>('[data-qadd]').forEach((btn) => {
+            btn.addEventListener('mousedown', (ev) => {
+              ev.preventDefault(); // prevent blur before click fires
               const med = getMed(btn.dataset.qadd!);
-              if (!med) return;
-              draftItems.push(createLineForMedicine(med, draftItems.length + 1));
-              quickSearch = '';
-              showToast(`Added ${med.name} — change Batch/Expiry/Qty below`, 'ok');
-              paint();
-              setTimeout(() => (container.querySelector('#pe-quick-search') as HTMLInputElement | null)?.focus(), 40);
+              if (med) addMedicineInline(med);
             });
           });
         }
-        qRes.style.display = 'block';
       };
 
       qInput.addEventListener('input', () => {
         quickSearch = qInput.value;
-        renderQuickResults();
+        renderInlineSearchDropdown();
+      });
+      qInput.addEventListener('focus', () => {
+        if (qInput.value.trim()) renderInlineSearchDropdown();
+      });
+      qInput.addEventListener('blur', () => {
+        setTimeout(closeFloatingDropdown, 150);
+      });
+      tableScroll.addEventListener('scroll', () => {
+        if (document.getElementById('pe-floating-dropdown')) renderInlineSearchDropdown();
       });
       qInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          closeFloatingDropdown();
+          return;
+        }
         if (e.key === 'Enter') {
           e.preventDefault();
           const q = qInput.value.trim().toLowerCase();
           if (!q) return;
           const exact =
-            medicines.find((m) => m.barcode && m.barcode.toLowerCase() === q) ||
+            medicines.find(
+              (m) =>
+                (m.barcode && m.barcode.toLowerCase() === q) ||
+                (m.boxBarcode && m.boxBarcode.toLowerCase() === q) ||
+                (m.stripBarcode && m.stripBarcode.toLowerCase() === q)
+            ) ||
             medicines.find((m) => {
               const mNe = ((m.nameNe || '').trim() || romanizedToNepali(m.name)).toLowerCase();
               return m.name.toLowerCase().includes(q) || mNe.includes(q) || m.genericName.toLowerCase().includes(q);
             });
           if (exact) {
-            draftItems.push(createLineForMedicine(exact, draftItems.length + 1));
-            quickSearch = '';
-            showToast(`Added ${exact.name}`, 'ok');
-            paint();
-            setTimeout(() => (container.querySelector('#pe-quick-search') as HTMLInputElement | null)?.focus(), 40);
+            addMedicineInline(exact);
+          } else {
+            showToast(`"${qInput.value}" not found in Medicines`, 'err');
           }
         }
       });
 
-      body.querySelector('#pe-bulk-pick')?.addEventListener('click', openMultiPickModal);
-      body.querySelector('#pe-repeat-last')?.addEventListener('click', () => {
+      container.querySelector('#pe-bulk-pick')?.addEventListener('click', openMultiPickModal);
+      container.querySelector('#pe-repeat-last')?.addEventListener('click', () => {
         const last = purchases[0];
         if (!last) return;
         let added = 0;
@@ -817,10 +949,13 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
           if (!med) continue;
           draftItems.push(
             createLineForMedicine(med, draftItems.length + 1, {
+              totalPieces: oldIt.totalPieces,
               boxQty: oldIt.boxQty,
               stripQty: oldIt.stripQty,
               pieceQty: oldIt.pieceQty,
               purchasePricePerPiece: oldIt.purchasePricePerPiece,
+              purchasePricePerBox: oldIt.purchasePricePerBox,
+              sellingPricePiece: oldIt.sellingPricePiece || med.piecePrice,
               batchNumber: makeAutoBatchNo(draftItems.length + 1),
               expiryDate: expDef,
             })
@@ -860,7 +995,10 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
         refreshTotalsOnly();
       });
 
-      // Inline table edit handlers (Batch, Expiry, Box, Strip, Piece, Cost/Box, Cost/Pc)
+      // Helper to focus next logical input on Enter (and jump to next empty row after Line Total!)
+      const focusOrder = ['batch', 'exp', 'box', 'strip', 'piece', 'costbox', 'costpc', 'sellpc', 'sellbox', 'linetotal'];
+
+      // Inline table edit handlers (Batch, Expiry, Box->Strip->Pcs auto-fill, Cost, Sell Price, Line Total)
       body.querySelectorAll<HTMLInputElement>('[data-fld]').forEach((inp) => {
         inp.addEventListener('input', () => {
           const idx = Number(inp.dataset.idx);
@@ -869,27 +1007,136 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
           const med = it ? getMed(it.medicineId) : undefined;
           if (!it || !med) return;
 
-          if (fld === 'batch') it.batchNumber = inp.value;
-          else if (fld === 'exp') it.expiryDate = inp.value;
-          else if (fld === 'box') it.boxQty = Number(inp.value) || 0;
-          else if (fld === 'strip') it.stripQty = Number(inp.value) || 0;
-          else if (fld === 'piece') it.pieceQty = Number(inp.value) || 0;
-          else if (fld === 'costbox') {
+          const ppb = Math.max(1, med.piecesPerBox || 1);
+          const pps = Math.max(1, med.piecesPerStrip || 1);
+          const getInp = (name: string) =>
+            body.querySelector<HTMLInputElement>(`[data-fld="${name}"][data-idx="${idx}"]`);
+
+          let preserveTotal = false;
+
+          if (fld === 'batch') {
+            it.batchNumber = inp.value;
+          } else if (fld === 'exp') {
+            it.expiryDate = inp.value;
+          } else if (fld === 'box') {
+            // Entering Box AUTOMATICALLY calculates Strips & Total Pieces!
+            const boxes = Math.max(0, Math.floor(Number(inp.value) || 0));
+            const totalPcs = boxes * ppb;
+            applyTotalPiecesToLine(it, med, totalPcs);
+            const stripInp = getInp('strip');
+            const pcInp = getInp('piece');
+            if (stripInp) stripInp.value = String(med.hasStrip ? Math.floor(totalPcs / pps) : 0);
+            if (pcInp) pcInp.value = String(totalPcs);
+            recomputeLine(it, false);
+            const totInp = getInp('linetotal');
+            if (totInp) totInp.value = it.lineTotal.toFixed(2);
+          } else if (fld === 'strip') {
+            // Entering Strip AUTOMATICALLY calculates Total Pieces & Box count!
+            const strips = Math.max(0, Math.floor(Number(inp.value) || 0));
+            const totalPcs = strips * pps;
+            applyTotalPiecesToLine(it, med, totalPcs);
+            const boxInp = getInp('box');
+            const pcInp = getInp('piece');
+            if (boxInp) boxInp.value = String(med.hasBox ? Math.floor(totalPcs / ppb) : 0);
+            if (pcInp) pcInp.value = String(totalPcs);
+            recomputeLine(it, false);
+            const totInp = getInp('linetotal');
+            if (totInp) totInp.value = it.lineTotal.toFixed(2);
+          } else if (fld === 'piece') {
+            // Entering Total Pieces AUTOMATICALLY updates Strip & Box!
+            const totalPcs = Math.max(0, Math.floor(Number(inp.value) || 0));
+            applyTotalPiecesToLine(it, med, totalPcs);
+            const boxInp = getInp('box');
+            const stripInp = getInp('strip');
+            if (boxInp) boxInp.value = String(med.hasBox ? Math.floor(totalPcs / ppb) : 0);
+            if (stripInp) stripInp.value = String(med.hasStrip ? Math.floor(totalPcs / pps) : 0);
+            recomputeLine(it, false);
+            const totInp = getInp('linetotal');
+            if (totInp) totInp.value = it.lineTotal.toFixed(2);
+          } else if (fld === 'costbox') {
             const boxCost = Math.max(0, Number(inp.value) || 0);
-            it.purchasePricePerBox = boxCost;
-            it.purchasePricePerPiece = roundMoney(boxCost / Math.max(1, med.piecesPerBox || 1));
-            const pcInp = body.querySelector<HTMLInputElement>(`[data-fld="costpc"][data-idx="${idx}"]`);
+            it.purchasePricePerBox = roundMoney(boxCost);
+            it.purchasePricePerPiece = roundMoney(boxCost / ppb);
+            const pcInp = getInp('costpc');
             if (pcInp) pcInp.value = String(it.purchasePricePerPiece);
+            recomputeLine(it, false);
+            const totInp = getInp('linetotal');
+            if (totInp) totInp.value = it.lineTotal.toFixed(2);
           } else if (fld === 'costpc') {
             const pcCost = Math.max(0, Number(inp.value) || 0);
-            it.purchasePricePerPiece = pcCost;
-            it.purchasePricePerBox = roundMoney(pcCost * Math.max(1, med.piecesPerBox || 1));
-            const bxInp = body.querySelector<HTMLInputElement>(`[data-fld="costbox"][data-idx="${idx}"]`);
+            it.purchasePricePerPiece = roundMoney(pcCost);
+            it.purchasePricePerBox = roundMoney(pcCost * ppb);
+            const bxInp = getInp('costbox');
             if (bxInp) bxInp.value = String(it.purchasePricePerBox);
+            recomputeLine(it, false);
+            const totInp = getInp('linetotal');
+            if (totInp) totInp.value = it.lineTotal.toFixed(2);
+          } else if (fld === 'sellpc') {
+            const sellPc = Math.max(0, Number(inp.value) || 0);
+            it.sellingPricePiece = roundMoney(sellPc);
+            it.mrp = med && med.hasStrip ? roundMoney(sellPc * pps) : roundMoney(sellPc);
+            const sbInp = getInp('sellbox');
+            if (sbInp) sbInp.value = String(roundMoney(sellPc * ppb));
+          } else if (fld === 'sellbox') {
+            const sellBox = Math.max(0, Number(inp.value) || 0);
+            const sellPc = roundMoney(sellBox / ppb);
+            it.sellingPricePiece = sellPc;
+            it.mrp = med && med.hasStrip ? roundMoney(sellPc * pps) : sellPc;
+            const spInp = getInp('sellpc');
+            if (spInp) spInp.value = String(sellPc);
+          } else if (fld === 'linetotal') {
+            // Typing Line Total directly auto-calculates Cost/Pc & Cost/Box!
+            const enteredTotal = Math.max(0, Number(inp.value) || 0);
+            it.lineTotal = roundMoney(enteredTotal);
+            if (it.totalPieces > 0) {
+              it.purchasePricePerPiece = roundMoney(enteredTotal / it.totalPieces);
+              it.purchasePricePerBox = roundMoney(it.purchasePricePerPiece * ppb);
+              const bxInp = getInp('costbox');
+              const pcInp = getInp('costpc');
+              if (bxInp) bxInp.value = String(it.purchasePricePerBox);
+              if (pcInp) pcInp.value = String(it.purchasePricePerPiece);
+            }
+            preserveTotal = true;
           }
 
-          recomputeLine(it);
+          if (fld !== 'batch' && fld !== 'exp' && fld !== 'sellpc' && fld !== 'sellbox') {
+            recomputeLine(it, preserveTotal);
+          }
           refreshTotalsOnly(idx);
+        });
+
+        // Fast keyboard Enter progression -> after Line Total, opens/focuses the next row below!
+        inp.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const idx = Number(inp.dataset.idx);
+          const fld = inp.dataset.fld!;
+          if (fld === 'linetotal') {
+            // Jump to next existing row's Box/Qty, OR right into the always-open bottom search row!
+            const nextRowBox =
+              body.querySelector<HTMLInputElement>(`[data-fld="box"][data-idx="${idx + 1}"]`) ||
+              body.querySelector<HTMLInputElement>(`[data-fld="strip"][data-idx="${idx + 1}"]`) ||
+              body.querySelector<HTMLInputElement>(`[data-fld="piece"][data-idx="${idx + 1}"]`);
+            if (nextRowBox) {
+              nextRowBox.focus();
+              nextRowBox.select();
+            } else {
+              qInput.scrollIntoView({ block: 'nearest' });
+              qInput.focus();
+            }
+            return;
+          }
+          const curPos = focusOrder.indexOf(fld);
+          for (let k = curPos + 1; k < focusOrder.length; k++) {
+            const candidate = body.querySelector<HTMLInputElement>(`[data-fld="${focusOrder[k]}"][data-idx="${idx}"]`);
+            if (candidate) {
+              candidate.focus();
+              candidate.select();
+              return;
+            }
+          }
+          qInput.scrollIntoView({ block: 'nearest' });
+          qInput.focus();
         });
       });
 
@@ -899,14 +1146,21 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
           const src = draftItems[idx];
           const med = src ? getMed(src.medicineId) : undefined;
           if (!src || !med) return;
-          draftItems.splice(idx + 1, 0, createLineForMedicine(med, draftItems.length + 1, {
-            boxQty: src.boxQty,
-            stripQty: src.stripQty,
-            pieceQty: src.pieceQty,
-            purchasePricePerPiece: src.purchasePricePerPiece,
-            expiryDate: src.expiryDate,
-          }));
-          paint();
+          draftItems.splice(
+            idx + 1,
+            0,
+            createLineForMedicine(med, draftItems.length + 1, {
+              totalPieces: src.totalPieces,
+              boxQty: src.boxQty,
+              stripQty: src.stripQty,
+              pieceQty: src.pieceQty,
+              purchasePricePerPiece: src.purchasePricePerPiece,
+              purchasePricePerBox: src.purchasePricePerBox,
+              sellingPricePiece: src.sellingPricePiece,
+              expiryDate: src.expiryDate,
+            })
+          );
+          paint({ type: 'row-box', idx: idx + 1 });
         });
       });
       body.querySelectorAll<HTMLButtonElement>('[data-rml]').forEach((b) => {
@@ -917,14 +1171,14 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
       });
       body.querySelector('#pe-clear')?.addEventListener('click', () => {
         draftItems = [];
-        paint();
+        paint({ type: 'inline-search' });
       });
 
       body.querySelector('#pe-save')?.addEventListener('click', async () => {
         const supId = (body.querySelector('#pe-sup') as HTMLSelectElement).value;
         const invNo = (body.querySelector('#pe-inv') as HTMLInputElement).value.trim() || makeAutoInvNo();
         if (!supId) {
-          showToast('Select a Supplier first (or click "+ New" next to Supplier)', 'err');
+          showToast('Select a Supplier first (or click "+" next to Supplier)', 'err');
           (body.querySelector('#pe-sup') as HTMLSelectElement)?.focus();
           return;
         }
@@ -936,7 +1190,7 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
         validItems.forEach((it, i) => {
           if (!it.batchNumber.trim()) it.batchNumber = makeAutoBatchNo(i + 1);
           if (!it.expiryDate) it.expiryDate = expDef;
-          recomputeLine(it);
+          recomputeLine(it, it.lineTotal > 0);
         });
         const finalGrandTotal = roundMoney(validItems.reduce((s, i) => s + i.lineTotal, 0));
         const totalStockAdded = validItems.reduce((s, i) => s + i.totalPieces, 0);
@@ -970,7 +1224,8 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
             size: 'sm',
             bodyHtml: `<div style="font-size:13px;line-height:1.5;">
               <strong>${validItems.length} item(s)</strong> added to stock (<strong>+${totalStockAdded} pcs</strong>).<br/>
-              Total Cost: <strong>${cur} ${savedPur.grandTotal.toFixed(2)}</strong><br/>
+              Total Purchase Bill: <strong>${cur} ${savedPur.grandTotal.toFixed(2)}</strong><br/>
+              Updated Cost & Selling Prices have been saved.<br/>
               Would you like to print barcode labels (Zebra 52×25mm / A4) now?
             </div>`,
             footerHtml: `
@@ -988,6 +1243,26 @@ export async function renderPurchasesView(container: HTMLElement, ctx: AppContex
           showToast(err instanceof Error ? err.message : 'Purchase failed', 'err');
         }
       });
+
+      // Apply requested focus after adding/duplicating a row
+      if (focusTarget?.type === 'row-box') {
+        setTimeout(() => {
+          const el =
+            body.querySelector<HTMLInputElement>(`[data-fld="box"][data-idx="${focusTarget.idx}"]`) ||
+            body.querySelector<HTMLInputElement>(`[data-fld="strip"][data-idx="${focusTarget.idx}"]`) ||
+            body.querySelector<HTMLInputElement>(`[data-fld="piece"][data-idx="${focusTarget.idx}"]`);
+          if (el) {
+            el.scrollIntoView({ block: 'nearest' });
+            el.focus();
+            el.select();
+          }
+        }, 30);
+      } else if (focusTarget?.type === 'inline-search') {
+        setTimeout(() => {
+          qInput.scrollIntoView({ block: 'nearest' });
+          qInput.focus();
+        }, 30);
+      }
       return;
     }
 

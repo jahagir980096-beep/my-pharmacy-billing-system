@@ -1151,11 +1151,33 @@ export async function createPurchaseTransaction(params: {
 
     const med = medCache.get(item.medicineId) || (await db.get('medicines', item.medicineId));
     if (med) {
+      const nextSellPc = item.sellingPricePiece > 0 ? roundMoney(item.sellingPricePiece) : med.piecePrice;
+      const sellChanged = nextSellPc > 0 && (Math.abs(nextSellPc - (med.piecePrice || 0)) > 0.0001 || (med.piecePrice || 0) <= 0);
+      const nextStripPrice = sellChanged
+        ? med.hasStrip
+          ? roundMoney(nextSellPc * Math.max(1, med.piecesPerStrip || 1))
+          : 0
+        : med.stripPrice;
+      const nextBoxPrice = sellChanged
+        ? med.hasBox
+          ? roundMoney(nextSellPc * Math.max(1, med.piecesPerBox || 1))
+          : 0
+        : med.boxPrice;
+      const nextMrp = sellChanged
+        ? med.hasStrip && nextStripPrice > 0
+          ? nextStripPrice
+          : nextSellPc
+        : item.mrp > 0
+        ? roundMoney(item.mrp)
+        : med.mrp;
       const updatedMed: Medicine = {
         ...med,
         purchasePricePiece: item.purchasePricePerPiece,
         purchasePriceBox: item.purchasePricePerBox || roundMoney(item.purchasePricePerPiece * med.piecesPerBox),
-        mrp: item.mrp || med.mrp,
+        piecePrice: nextSellPc,
+        stripPrice: nextStripPrice,
+        boxPrice: nextBoxPrice,
+        mrp: nextMrp,
         supplierId: supplier.id,
         supplierName: supplier.name,
         updatedAt: nowIso,

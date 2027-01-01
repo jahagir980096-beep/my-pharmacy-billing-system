@@ -352,7 +352,9 @@ export function renderGuestPreview(params: {
     };
   };
 
-  const paint = () => {
+  const paint = (resetScroll = false) => {
+    const prevScrollEl = container.querySelector<HTMLElement>('#gp-scroll-root');
+    const prevScrollTop = resetScroll ? 0 : prevScrollEl?.scrollTop || 0;
     const demoSettings = makeDemoSettings(baseSettings, vatMode, paperWidth, printLang);
     const inv = buildDemoInvoice();
     const totalCost = roundMoney(inv.items.reduce((s, it) => s + it.purchaseCostTotal, 0));
@@ -360,7 +362,7 @@ export function renderGuestPreview(params: {
     const marginPct = inv.subtotal > 0 ? roundMoney((totalProfit / (inv.grandTotal - inv.vatAmount || 1)) * 100) : 0;
 
     container.innerHTML = `
-      <div style="min-height:100vh;background:linear-gradient(180deg,#fdf2f8 0%,#fff 45%);padding:12px;">
+      <div id="gp-scroll-root" style="height:100%;max-height:100dvh;width:100%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:linear-gradient(180deg,#fdf2f8 0%,#fff 45%);padding:12px 14px 36px;box-sizing:border-box;">
         <div style="max-width:1180px;margin:0 auto;display:grid;gap:12px;">
           <!-- Guest Mode Top Banner -->
           <div class="card" style="background:linear-gradient(135deg,#831843,#db2777);color:#fff;border:none;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;">
@@ -400,9 +402,16 @@ export function renderGuestPreview(params: {
     container.querySelectorAll<HTMLButtonElement>('[data-gt]').forEach((b) => {
       b.addEventListener('click', () => {
         activeTab = b.dataset.gt as typeof activeTab;
-        paint();
+        paint(true);
       });
     });
+
+    const restoreScroll = () => {
+      const scrollEl = container.querySelector<HTMLElement>('#gp-scroll-root');
+      if (scrollEl && prevScrollTop > 0) {
+        scrollEl.scrollTop = prevScrollTop;
+      }
+    };
 
     const body = container.querySelector('#gp-body') as HTMLElement;
 
@@ -512,8 +521,9 @@ export function renderGuestPreview(params: {
       });
       body.querySelector('#gp-try-pos')?.addEventListener('click', () => {
         activeTab = 'pos';
-        paint();
+        paint(true);
       });
+      restoreScroll();
       return;
     }
 
@@ -625,8 +635,9 @@ export function renderGuestPreview(params: {
       });
       body.querySelector('#gp-view-bill')?.addEventListener('click', () => {
         activeTab = 'bill';
-        paint();
+        paint(true);
       });
+      restoreScroll();
       return;
     }
 
@@ -672,6 +683,7 @@ export function renderGuestPreview(params: {
               .join('')}
           </div>
         </div>`;
+      restoreScroll();
       return;
     }
 
@@ -724,7 +736,8 @@ export function renderGuestPreview(params: {
         </div>
       </div>`;
     body.querySelector('#gp-go-start')?.addEventListener('click', onExit);
+    restoreScroll();
   };
 
-  paint();
+  paint(true);
 }

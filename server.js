@@ -594,7 +594,7 @@ export function createPharmacyServer(options = {}) {
         }
       }
 
-      // 7b. Real-Time Auto Backup (Power-Fail-Safe Atomic JSON + Excel writes on disk)
+      // 7b. Real-Time Auto Backup & Custom Backup Folder (Power-Fail-Safe Atomic JSON + Excel writes on disk)
       const backupsDir = path.join(dataDir, 'backups');
       const latestJsonPath = path.join(backupsDir, 'latest-backup.json');
       const prevJsonPath = path.join(backupsDir, 'previous-backup.json');
@@ -611,6 +611,185 @@ export function createPharmacyServer(options = {}) {
         }
         fs.renameSync(tmpPath, targetPath);
       };
+
+      const getCustomBackupDir = () => {
+        try {
+          const row = db.prepare("SELECT value FROM server_meta WHERE key = 'custom_backup_dir'").get();
+          const val = typeof row?.value === 'string' ? row.value.trim() : '';
+          return val || '';
+        } catch {
+          return '';
+        }
+      };
+
+      const getActiveBackupDir = () => getCustomBackupDir() || backupsDir;
+
+      const listBackupFilesInDir = (dirPath) => {
+        try {
+          if (!dirPath || !fs.existsSync(dirPath)) return [];
+          const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+          const out = [];
+          for (const ent of entries) {
+            if (!ent.isFile()) continue;
+            const ext = path.extname(ent.name).toLowerCase();
+            if (ext !== '.json' && ext !== '.xlsx' && ext !== '.zip') continue;
+            try {
+              const st = fs.statSync(path.join(dirPath, ent.name));
+              out.push({
+                name: ent.name,
+                ext: ext.slice(1),
+                sizeBytes: st.size,
+                modifiedAt: st.mtime.toISOString(),
+              });
+            } catch {
+              // skip unreadable file
+            }
+          }
+          return out.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)).slice(0, 40);
+        } catch {
+          return [];
+        }
+      };
+
+      const mirrorToCustomFolder = (customDir, jsonText, xlsxBuf) => {
+        if (!customDir) return false;
+        try {
+          if (!fs.existsSync(customDir)) fs.mkdirSync(customDir, { recursive: true });
+          const customLatestJson = path.join(customDir, 'MyPharmacy_AutoBackup_Latest.json');
+          const customPrevJson = path.join(customDir, 'MyPharmacy_AutoBackup_Previous.json');
+          const customLatestXlsx = path.join(customDir, 'MyPharmacy_AutoBackup_Latest.xlsx');
+          if (fs.existsSync(customLatestJson)) {
+            try {
+              const existingRaw = fs.readFileSync(customLatestJson, 'utf8');
+              JSON.parse(existingRaw);
+              writeFileAtomic(customPrevJson, Buffer.from(existingRaw, 'utf8'));
+            } catch {
+              // keep previous good backup
+            }
+          }
+          writeFileAtomic(customLatestJson, Buffer.from(jsonText, 'utf8'));
+          if (xlsxBuf && xlsxBuf.length > 0) {
+            writeFileAtomic(customLatestXlsx, xlsxBuf);
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      if (req.method === 'GET' && pathname === '/api/backup/folder') {
+        if (!fs.existsSync(backupsDir)) fs.mkdirSync(backupsDir, { recursive: true });
+        const customDir = getCustomBackupDir();
+        const activeDir = customDir || backupsDir;
+        return sendJson(res, 200, {
+          ok: true,
+          defaultDir: backupsDir,
+          customDir,
+          activeDir,
+          files: listBackupFilesInDir(activeDir),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/backup/folder') {
+        const body = await readJsonBody(req, 64 * 1024);
+        const rawFolder = typeof body?.folderPath === 'string' ? body.folderPath.trim() : '';
+        if (!rawFolder) {
+          db.prepare("DELETE FROM server_meta WHERE key = 'custom_backup_dir'").run();
+          return sendJson(res, 200, {
+            ok: true,
+            defaultDir: backupsDir,
+            customDir: '',
+            activeDir: backupsDir,
+            files: listBackupFilesInDir(backupsDir),
+          });
+        }
+        const resolved = path.resolve(rawFolder);
+        try {
+          fs.mkdirSync(resolved, { recursive: true });
+          const probeFile = path.join(resolved, '.pharmacy_write_test');
+          fs.writeFileSync(probeFile, 'ok');
+          fs.unlinkSync(probeFile);
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Cannot write to folder "${resolved}": ${err.message}`,
+          });
+        }
+        db.prepare('INSERT OR REPLACE INTO server_meta (key, value) VALUES (?, ?)').run(
+          'custom_backup_dir',
+          resolved
+        );
+        // Immediately copy any existing latest auto-backup into the newly selected folder!
+        if (fs.existsSync(latestJsonPath)) {
+          try {
+            const jsonText = fs.readFileSync(latestJsonPath, 'utf8');
+            const xlsxBuf = fs.existsSync(latestXlsxPath) ? fs.readFileSync(latestXlsxPath) : null;
+            mirrorToCustomFolder(resolved, jsonText, xlsxBuf);
+          } catch {
+            // ignore mirror error
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          defaultDir: backupsDir,
+          customDir: resolved,
+          activeDir: resolved,
+          files: listBackupFilesInDir(resolved),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/backup/save-to-folder') {
+        const body = await readJsonBody(req, 35 * 1024 * 1024);
+        const rawName = typeof body?.fileName === 'string' ? body.fileName.trim() : '';
+        const base64Data = typeof body?.base64Data === 'string' ? body.base64Data : '';
+        const safeName = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+        if (!safeName || !base64Data) {
+          return sendJson(res, 400, { ok: false, error: 'fileName and base64Data are required' });
+        }
+        const ext = path.extname(safeName).toLowerCase();
+        if (ext !== '.json' && ext !== '.xlsx' && ext !== '.zip') {
+          return sendJson(res, 400, { ok: false, error: 'Only .json, .xlsx, and .zip backup files are allowed' });
+        }
+        const targetDir = getActiveBackupDir();
+        if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+        const fullPath = path.join(targetDir, safeName);
+        const buf = Buffer.from(base64Data, 'base64');
+        writeFileAtomic(fullPath, buf);
+        return sendJson(res, 200, {
+          ok: true,
+          fileName: safeName,
+          folderPath: targetDir,
+          fullPath,
+          sizeBytes: buf.length,
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/backup/folder/file') {
+        const rawName = reqUrl.searchParams.get('name') || '';
+        const safeName = path.basename(rawName);
+        const ext = path.extname(safeName).toLowerCase();
+        if (!safeName || (ext !== '.json' && ext !== '.xlsx' && ext !== '.zip')) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid backup filename' });
+        }
+        const activeDir = getActiveBackupDir();
+        const targetPath = path.join(activeDir, safeName);
+        if (!fs.existsSync(targetPath)) {
+          return sendJson(res, 404, { ok: false, error: 'Backup file not found in folder' });
+        }
+        const contentType =
+          ext === '.xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : ext === '.zip'
+            ? 'application/zip'
+            : 'application/json; charset=utf-8';
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Disposition': `attachment; filename="${safeName}"`,
+          'Cache-Control': 'no-store',
+        });
+        fs.createReadStream(targetPath).pipe(res);
+        return;
+      }
 
       if (req.method === 'POST' && pathname === '/api/backup/realtime') {
         const body = await readJsonBody(req, 25 * 1024 * 1024);
@@ -632,11 +811,14 @@ export function createPharmacyServer(options = {}) {
         }
         writeFileAtomic(latestJsonPath, Buffer.from(jsonText, 'utf8'));
         let xlsxBytes = 0;
+        let xlsxBuf = null;
         if (typeof excelBase64 === 'string' && excelBase64.length > 0) {
-          const buf = Buffer.from(excelBase64, 'base64');
-          writeFileAtomic(latestXlsxPath, buf);
-          xlsxBytes = buf.length;
+          xlsxBuf = Buffer.from(excelBase64, 'base64');
+          writeFileAtomic(latestXlsxPath, xlsxBuf);
+          xlsxBytes = xlsxBuf.length;
         }
+        const customDir = getCustomBackupDir();
+        const savedToCustomDir = mirrorToCustomFolder(customDir, jsonText, xlsxBuf);
         const counts = Object.fromEntries(
           Object.entries(payload.datasets || {}).map(([k, v]) => [k, Array.isArray(v) ? v.length : 0])
         );
@@ -651,6 +833,10 @@ export function createPharmacyServer(options = {}) {
           hasJson: true,
           hasXlsx: xlsxBytes > 0 || fs.existsSync(latestXlsxPath),
           atomicPowerSafe: true,
+          defaultDir: backupsDir,
+          customDir,
+          activeDir: customDir || backupsDir,
+          savedToCustomDir,
         };
         db.prepare('INSERT OR REPLACE INTO server_meta (key, value) VALUES (?, ?)').run(
           'realtime_backup_meta',
@@ -661,9 +847,21 @@ export function createPharmacyServer(options = {}) {
 
       if (req.method === 'GET' && pathname === '/api/backup/realtime') {
         const includePayload = reqUrl.searchParams.get('metaOnly') !== '1';
-        const candidates = [latestJsonPath, prevJsonPath].filter((p) => fs.existsSync(p));
+        const customDir = getCustomBackupDir();
+        const customCandidates = customDir
+          ? [
+              path.join(customDir, 'MyPharmacy_AutoBackup_Latest.json'),
+              path.join(customDir, 'MyPharmacy_AutoBackup_Previous.json'),
+            ]
+          : [];
+        const candidates = [latestJsonPath, prevJsonPath, ...customCandidates].filter((p) => fs.existsSync(p));
         if (candidates.length === 0) {
-          return sendJson(res, 200, { ok: true, exists: false, meta: null, payload: null });
+          return sendJson(res, 200, {
+            ok: true,
+            exists: false,
+            meta: { defaultDir: backupsDir, customDir, activeDir: customDir || backupsDir },
+            payload: null,
+          });
         }
         let meta = null;
         try {
@@ -678,7 +876,7 @@ export function createPharmacyServer(options = {}) {
           for (let i = 0; i < candidates.length; i++) {
             try {
               payload = JSON.parse(fs.readFileSync(candidates[i], 'utf8'));
-              recoveredFromPrev = candidates[i] === prevJsonPath;
+              recoveredFromPrev = candidates[i] === prevJsonPath || candidates[i].endsWith('Previous.json');
               break;
             } catch {
               // corrupted after sudden power loss — try previous backup
@@ -692,14 +890,19 @@ export function createPharmacyServer(options = {}) {
           ok: true,
           exists: true,
           recoveredFromPrev,
-          meta: meta || {
-            backupName: payload?.backupName || 'Auto_Realtime_Backup',
-            updatedAt: payload?.exportedAt || new Date().toISOString(),
-            dateBs: payload?.dateBs || '',
-            dateAd: payload?.dateAd || '',
-            hasJson: true,
-            hasXlsx: fs.existsSync(latestXlsxPath),
-            atomicPowerSafe: true,
+          meta: {
+            ...(meta || {
+              backupName: payload?.backupName || 'Auto_Realtime_Backup',
+              updatedAt: payload?.exportedAt || new Date().toISOString(),
+              dateBs: payload?.dateBs || '',
+              dateAd: payload?.dateAd || '',
+              hasJson: true,
+              hasXlsx: fs.existsSync(latestXlsxPath),
+              atomicPowerSafe: true,
+            }),
+            defaultDir: backupsDir,
+            customDir,
+            activeDir: customDir || backupsDir,
           },
           payload,
         });

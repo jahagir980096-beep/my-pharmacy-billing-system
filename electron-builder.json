@@ -23,8 +23,12 @@
   },
   "nsis": {
     "artifactName": "MY-PHARMACY-BILLING-SYSTEM-Setup-${version}.${ext}",
-    "oneClick": false,
-    "allowToChangeInstallationDirectory": true,
-    "createDesktopShortcut": true
+    "oneClick": true,
+    "perMachine": false,
+    "allowElevation": false,
+    "runAfterFinish": true,
+    "deleteAppDataOnUninstall": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true
   }
 }

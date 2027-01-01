@@ -1,14 +1,18 @@
 import { db } from '../db/database';
 import { escHtml } from '../services/receiptRenderer';
 import {
+  base64ToUint8,
   exportBackupBothExcelAndJson,
   exportBackupExcel,
   exportBackupJson,
   exportBackupZip,
+  fetchBackupFileFromFolder,
+  getBackupFolderInfo,
   getRealtimeBackupStatus,
   inspectBackupBytes,
   restoreSelectedDatasets,
   saveRealtimeAutoBackup,
+  setBackupFolderPath,
   setRealtimeAutoBackupEnabled,
   triggerFileDownload,
   unlockBackupFile,
@@ -47,28 +51,56 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
   let parsedRestore: FullBackupPayload | null = null;
   let restoreFilename = '';
 
+  const desktopApi = typeof window !== 'undefined' && window.pharmacyDesktop?.isDesktop ? window.pharmacyDesktop : undefined;
+
   const paint = async () => {
-    const [snapshots, rtStatus] = await Promise.all([
+    const [snapshots, rtStatus, folderInfo] = await Promise.all([
       db.getAll('backupSnapshots').then((list) => list.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
       getRealtimeBackupStatus(),
+      getBackupFolderInfo(),
     ]);
+
+    const activeDirLabel = folderInfo.activeDir || '';
+
+    const loadBackupBytesForRestore = async (fileName: string, bytes: Uint8Array) => {
+      try {
+        inspectedBackup = await inspectBackupBytes(fileName, bytes);
+        restoreFilename = fileName;
+        parsedRestore = inspectedBackup.isProtected ? null : inspectedBackup.payload;
+        if (inspectedBackup.isProtected) {
+          showToast(
+            lang === 'ne'
+              ? `"${inspectedBackup.backupName}" पासवर्ड सुरक्षित छ। अनलक गर्न पासवर्ड राख्नुहोस्।`
+              : `"${inspectedBackup.backupName}" is password-protected. Enter password to unlock.`,
+            'ok'
+          );
+        } else {
+          showToast(`Backup "${inspectedBackup.backupName}" verified! Choose datasets & click Restore below.`, 'ok');
+        }
+        await paint();
+      } catch (err) {
+        inspectedBackup = null;
+        parsedRestore = null;
+        showToast(err instanceof Error ? err.message : 'Invalid backup file', 'err');
+      }
+    };
 
     container.innerHTML = `
       <div class="grid" style="gap:14px;">
-        <!-- Real-Time Auto Backup & Auto-Restore Card -->
+        <!-- Real-Time Auto Backup + Custom Backup Folder Location Card -->
         <div class="card-pink" style="border:1.5px solid #f472b6;">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
             <div>
               <h3 class="section-title" style="color:#831843;">⚡ ${
                 lang === 'ne'
-                  ? 'रियल-टाइम अटो ब्याकअप (Excel + JSON) र Auto-Restore'
-                  : 'Real-Time Auto Backup (Excel + JSON) & Auto-Restore on Open'
+                  ? 'रियल-टाइम अटो ब्याकअप (Excel + JSON) र ब्याकअप फोल्डर'
+                  : 'Real-Time Auto Backup (Excel + JSON) & Backup Folder Location'
               }</h3>
               <div style="font-size:12px;color:#500724;margin-top:2px;">
                 ${
                   lang === 'ne'
-                    ? 'हरेक परिवर्तनमा Excel (.xlsx) र JSON (.json) दुवै स्वचालित सेभ हुन्छ। एप खुल्दा डाटा खाली भएमा रियल-टाइम ब्याकअप आफैं रिस्टोर हुन्छ।'
-                    : 'Every change automatically saves BOTH Excel (.xlsx) and JSON (.json). When the app opens with empty storage, the latest backup auto-restores immediately.'
+                    ? 'हरेक परिवर्तनमा Excel (.xlsx) र JSON (.json) दुवै तलको फोल्डरमा आफैं सेभ हुन्छ। एप खुल्दा डाटा खाली भएमा स्वचालित रिस्टोर हुन्छ।'
+                    : 'Every change automatically saves BOTH Excel (.xlsx) & JSON (.json) right into your chosen Backup Folder below!'
                 }
               </div>
             </div>
@@ -77,6 +109,54 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
               ${rtStatus.enabled ? (lang === 'ne' ? 'चालु (ON)' : 'Auto ON') : lang === 'ne' ? 'बन्द (OFF)' : 'Auto OFF'}
             </label>
           </div>
+
+          ${
+            folderInfo.supported
+              ? `
+              <!-- Exact Backup Folder Path + Select Folder / Open Folder Controls -->
+              <div style="background:#fff;border:1.5px solid #fbcfe8;border-radius:12px;padding:10px 12px;margin-bottom:10px;display:grid;gap:8px;">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-size:11px;font-weight:800;color:#831843;margin-bottom:3px;">
+                      📁 ${lang === 'ne' ? 'ब्याकअप सेभ हुने फोल्डर (Backup Save Folder):' : 'बैकअप कहाँ सेव हो रहा है (Backup Save Folder):'}
+                      ${
+                        folderInfo.customDir
+                          ? `<span class="badge badge-green" style="margin-left:6px;">✓ Custom Folder Active</span>`
+                          : `<span class="badge badge-pink" style="margin-left:6px;">Default Folder</span>`
+                      }
+                    </div>
+                    <div class="mono" style="font-size:12px;font-weight:800;color:#0f172a;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;word-break:break-all;">
+                      ${escHtml(activeDirLabel)}
+                    </div>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                    <button type="button" id="bk-choose-folder" class="btn btn-primary btn-sm">
+                      📁 ${lang === 'ne' ? 'फोल्डर छान्नुहोस् (Change Folder)' : 'Select Backup Folder'}
+                    </button>
+                    ${
+                      desktopApi?.openBackupFolder
+                        ? `<button type="button" id="bk-open-folder" class="btn btn-soft btn-sm">📂 ${lang === 'ne' ? 'फोल्डर खोल्नुहोस्' : 'Open Folder'}</button>`
+                        : ''
+                    }
+                    ${
+                      folderInfo.customDir
+                        ? `<button type="button" id="bk-reset-folder" class="btn btn-outline btn-sm" title="Reset to default folder">Reset</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+                ${
+                  !desktopApi?.chooseBackupFolder
+                    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                        <input type="text" id="bk-manual-folder" class="input mono" style="flex:1;min-width:220px;padding:5px 8px;font-size:11.5px;" value="${escHtml(activeDirLabel)}" placeholder="e.g. D:\\parmary" />
+                        <button type="button" id="bk-apply-folder" class="btn btn-soft btn-sm">Save Folder Path</button>
+                      </div>`
+                    : ''
+                }
+              </div>`
+              : ''
+          }
+
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;font-size:11.5px;color:#64748b;">
             <div>
               ${
@@ -90,14 +170,14 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
               }
               ${
                 rtStatus.hasServerBackup
-                  ? ` <span class="badge badge-green">Server JSON${rtStatus.hasServerExcel ? ' + XLSX' : ''}</span>`
+                  ? ` <span class="badge badge-green">Disk JSON${rtStatus.hasServerExcel ? ' + XLSX' : ''}</span>`
                   : rtStatus.hasLocalSnapshot
                   ? ` <span class="badge badge-pink">Browser Snapshot</span>`
                   : ''
               }
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;">
-              <button type="button" id="bk-rt-now" class="btn btn-primary btn-sm">⚡ ${lang === 'ne' ? 'अहिले सेभ गर्नुहोस्' : 'Sync Backup Now'}</button>
+              <button type="button" id="bk-rt-now" class="btn btn-primary btn-sm">⚡ ${lang === 'ne' ? 'अहिले सेभ गर्नुहोस्' : 'Save Backup Now'}</button>
               ${
                 rtStatus.hasServerBackup
                   ? `<a href="/api/backup/realtime/download?type=json" class="btn btn-soft btn-sm" style="text-decoration:none;">⬇ JSON</a>`
@@ -117,25 +197,27 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
           <h3 class="section-title" style="margin-bottom:6px;">💾 ${lang === 'ne' ? 'पूर्ण डाटाबेस ब्याकअप (नाम र पासवर्ड सहित)' : 'Full Database Backup (Excel + JSON + ZIP)'}</h3>
           <p style="font-size:12px;color:#64748b;margin:0 0 12px;">
             ${
-              lang === 'ne'
+              folderInfo.supported && activeDirLabel
+                ? `नीचे किसी भी बटन पर क्लिक करने पर फाइल सीधे आपके फोल्डर <strong class="mono">${escHtml(activeDirLabel)}</strong> में सेव होगी।`
+                : lang === 'ne'
                 ? 'ब्याकअप नाम र पासवर्ड राख्नुहोस्। एकै क्लिकमा Excel (.xlsx) र JSON (.json) दुवै डाउनलोड गर्न वा सुरक्षित ZIP बनाउन सक्नुहुन्छ।'
-                : 'Enter a Backup Name and Password. Download BOTH restorable Excel (.xlsx) and JSON (.json) backups together in one click, or export an encrypted ZIP.'
+                : 'Enter a Backup Name and Password. Save BOTH restorable Excel (.xlsx) and JSON (.json) backups together in one click, or export an encrypted ZIP.'
             }
           </p>
 
           <div class="card-pink grid grid-2" style="margin-bottom:12px;">
             <div class="field">
               <label>${lang === 'ne' ? 'ब्याकअप नाम (Backup Name) *' : 'Backup Name *'}</label>
-              <input type="text" id="bk-name" class="input" value="${escHtml(backupNameInput)}" placeholder="e.g. Himalayan_Backup_2083" required />
+              <input type="text" id="bk-name" class="input" value="${escHtml(backupNameInput)}" placeholder="e.g. Pharmacy_Backup_2083" required />
             </div>
             <div class="field">
-              <label>${lang === 'ne' ? 'ब्याकअप पासवर्ड (Password) * (min 4)' : 'Backup Password * (min 4 chars)'}</label>
-              <input type="password" id="bk-pass" class="input" value="${escHtml(backupPasswordInput)}" minlength="4" placeholder="••••••••" required />
+              <label>${lang === 'ne' ? 'ब्याकअप पासवर्ड (Password) * (min 4)' : 'Backup Password (min 4 chars for protected ZIP/JSON)'}</label>
+              <input type="password" id="bk-pass" class="input" value="${escHtml(backupPasswordInput)}" minlength="4" placeholder="••••••••" />
             </div>
           </div>
 
           <div style="display:flex;flex-wrap:wrap;gap:10px;">
-            <button type="button" id="bk-both" class="btn btn-primary">⚡ ${lang === 'ne' ? 'Excel + JSON दुवै डाउनलोड' : 'Download Both (Excel + JSON)'}</button>
+            <button type="button" id="bk-both" class="btn btn-primary">⚡ ${lang === 'ne' ? 'Excel + JSON दुवै सेभ गर्नुहोस्' : 'Save Both (Excel + JSON)'}</button>
             <button type="button" id="bk-zip" class="btn btn-soft">🔒 ${lang === 'ne' ? 'सुरक्षित ZIP (.zip)' : 'Protected ZIP (.zip)'}</button>
             <button type="button" id="bk-json" class="btn btn-soft">📄 ${lang === 'ne' ? 'JSON ब्याकअप (.json)' : 'JSON Backup (.json)'}</button>
             <button type="button" id="bk-xlsx" class="btn btn-outline">📊 ${lang === 'ne' ? 'Excel ब्याकअप (.xlsx)' : 'Excel Backup (.xlsx)'}</button>
@@ -148,13 +230,54 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
           <p style="font-size:12px;color:#64748b;margin:0 0 12px;">
             ${
               lang === 'ne'
-                ? 'ब्याकअप फाइल (.zip, .json वा .xlsx) छान्नुहोस् र उही पूरा डाटा रिस्टोर गर्नुहोस्। Restore गर्नुअघि सिस्टमले स्वचालित सुरक्षा ब्याकअप बनाउँछ।'
-                : 'Select your .zip, .json, or .xlsx backup file to restore the exact same data (including accounts, passwords, medicines, stock & bills). An automatic pre-restore snapshot is saved first.'
+                ? 'तलको फोल्डर सूचीबाट सिधै 1-Click मा फाइल छान्नुहोस् वा कम्प्युटरको कुनै पनि .zip, .json, .xlsx फाइल खोलेर पूरा डाटा रिस्टोर गर्नुहोस्।'
+                : 'नीचे आपके बैकअप फोल्डर की फाइलों से सीधे 1-Click में Restore करें, या कंप्यूटर से कोई भी .json / .xlsx / .zip बैकअप फाइल चुनें।'
             }
           </p>
+
+          ${
+            folderInfo.supported
+              ? `
+              <div style="margin-bottom:12px;border:1px solid #fbcfe8;border-radius:12px;overflow:hidden;">
+                <div style="background:#fff5f8;padding:7px 10px;font-size:11.5px;font-weight:800;color:#831843;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <span>📂 Saved Backup Files in <span class="mono">${escHtml(activeDirLabel)}</span> (${folderInfo.files.length})</span>
+                  <button type="button" id="bk-refresh-files" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;">↻ Refresh</button>
+                </div>
+                <div class="table-wrap" style="max-height:200px;overflow-y:auto;">
+                  <table class="data-table">
+                    <thead><tr><th>Backup File Name</th><th>Type</th><th>Updated</th><th>Size</th><th style="text-align:right;">Action</th></tr></thead>
+                    <tbody>
+                      ${
+                        folderInfo.files.length === 0
+                          ? `<tr><td colspan="5" style="text-align:center;color:#64748b;padding:16px;font-size:12px;">इस फोल्डर में अभी कोई फाइल नहीं है — ऊपर <strong>"⚡ Save Backup Now"</strong> या <strong>"Save Both (Excel + JSON)"</strong> पर क्लिक करें।</td></tr>`
+                          : folderInfo.files
+                              .map(
+                                (f) => `<tr>
+                                  <td class="mono" style="font-weight:800;font-size:11.5px;color:#0f172a;">${escHtml(f.name)}</td>
+                                  <td><span class="badge ${f.ext === 'xlsx' ? 'badge-green' : f.ext === 'zip' ? 'badge-amber' : 'badge-pink'}">${escHtml(f.ext.toUpperCase())}</span></td>
+                                  <td class="tabular-nums" style="font-size:11px;color:#475569;">${escHtml(new Date(f.modifiedAt).toLocaleString())}</td>
+                                  <td class="tabular-nums" style="font-size:11px;">${(f.sizeBytes / 1024).toFixed(1)} KB</td>
+                                  <td style="text-align:right;white-space:nowrap;">
+                                    <button type="button" class="btn btn-primary btn-sm" style="padding:3px 9px;font-size:11px;" data-folder-restore="${escHtml(f.name)}">♻ Restore</button>
+                                  </td>
+                                </tr>`
+                              )
+                              .join('')
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>`
+              : ''
+          }
+
           <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px;">
-            <input type="file" id="bk-file" accept=".zip,.json,.xlsx" class="input" style="max-width:340px;padding:6px;" />
-            ${restoreFilename ? `<span class="badge badge-green">Loaded: ${escHtml(restoreFilename)}</span>` : ''}
+            ${
+              desktopApi?.pickRestoreFile
+                ? `<button type="button" id="bk-pick-file-desktop" class="btn btn-soft">📂 ${lang === 'ne' ? 'कम्प्युटरबाट ब्याकअप फाइल छान्नुहोस् (.json / .xlsx / .zip)' : 'Browse Backup File from PC (.json / .xlsx / .zip)'}</button>`
+                : `<input type="file" id="bk-file" accept=".zip,.json,.xlsx,application/json,application/zip" class="input" style="max-width:360px;padding:6px;" />`
+            }
+            ${restoreFilename ? `<span class="badge badge-green">✓ Loaded: ${escHtml(restoreFilename)}</span>` : ''}
           </div>
 
           ${
@@ -222,8 +345,9 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
                           <td><span class="badge ${s.reason === 'pre_restore' ? 'badge-amber' : 'badge-pink'}">${escHtml(s.reason.toUpperCase())}</span></td>
                           <td class="tabular-nums">${escHtml(s.dateBs)} BS • ${escHtml(new Date(s.createdAt).toLocaleTimeString())}</td>
                           <td class="tabular-nums">${(s.sizeBytes / 1024).toFixed(1)} KB</td>
-                          <td style="text-align:right;">
-                            <button type="button" class="btn btn-soft btn-sm" data-dlsnap="${s.id}">Download JSON</button>
+                          <td style="text-align:right;white-space:nowrap;">
+                            <button type="button" class="btn btn-soft btn-sm" data-restsnap="${s.id}">♻ Restore</button>
+                            <button type="button" class="btn btn-outline btn-sm" data-dlsnap="${s.id}">Download</button>
                           </td>
                         </tr>`
                       )
@@ -262,6 +386,57 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
       return { backupName, password };
     };
 
+    const applyNewBackupFolder = async (folderPath: string) => {
+      const res = await setBackupFolderPath(folderPath);
+      if (!res.ok) {
+        showToast(res.error || 'Could not save backup folder', 'err');
+        return;
+      }
+      // Immediately write fresh JSON + Excel backup right into the selected folder!
+      await saveRealtimeAutoBackup('manual');
+      showToast(
+        res.customDir
+          ? `✓ Backup folder set: ${res.customDir} — Auto-backup saved inside!`
+          : 'Reset to default backup folder.',
+        'ok'
+      );
+      await paint();
+    };
+
+    container.querySelector('#bk-choose-folder')?.addEventListener('click', async () => {
+      if (desktopApi?.chooseBackupFolder) {
+        const picked = await desktopApi.chooseBackupFolder(activeDirLabel);
+        if (picked.canceled || !picked.folderPath) return;
+        await applyNewBackupFolder(picked.folderPath);
+      } else {
+        const inp = container.querySelector<HTMLInputElement>('#bk-manual-folder');
+        inp?.focus();
+        inp?.select();
+      }
+    });
+
+    container.querySelector('#bk-apply-folder')?.addEventListener('click', async () => {
+      const inp = container.querySelector<HTMLInputElement>('#bk-manual-folder');
+      const val = (inp?.value || '').trim();
+      await applyNewBackupFolder(val);
+    });
+
+    container.querySelector('#bk-reset-folder')?.addEventListener('click', async () => {
+      await applyNewBackupFolder('');
+    });
+
+    container.querySelector('#bk-open-folder')?.addEventListener('click', async () => {
+      if (!desktopApi?.openBackupFolder) return;
+      const res = await desktopApi.openBackupFolder(activeDirLabel);
+      if (!res.ok) {
+        showToast(res.error || 'Could not open folder', 'err');
+      }
+    });
+
+    container.querySelector('#bk-refresh-files')?.addEventListener('click', () => {
+      void paint();
+    });
+
     container.querySelector<HTMLInputElement>('#bk-rt-toggle')?.addEventListener('change', (e) => {
       const checked = (e.target as HTMLInputElement).checked;
       setRealtimeAutoBackupEnabled(checked);
@@ -282,7 +457,9 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
       const ok = await saveRealtimeAutoBackup('manual');
       if (ok) {
         showToast(
-          lang === 'ne' ? 'Excel + JSON रियल-टाइम ब्याकअप सेभ भयो!' : 'Real-time JSON + Excel backup saved!',
+          activeDirLabel
+            ? `✓ Excel + JSON backup saved in ${activeDirLabel}`
+            : 'Real-time JSON + Excel backup saved!',
           'ok'
         );
       } else {
@@ -304,7 +481,12 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
       }
       try {
         const res = await exportBackupBothExcelAndJson(user, { backupName, password: password || undefined });
-        showToast(`Downloaded BOTH: ${res.jsonFile} & ${res.excelFile}`, 'ok');
+        showToast(
+          activeDirLabel
+            ? `✓ Saved BOTH in ${activeDirLabel}: ${res.jsonFile} & ${res.excelFile}`
+            : `Downloaded BOTH: ${res.jsonFile} & ${res.excelFile}`,
+          'ok'
+        );
         await paint();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Dual backup failed', 'err');
@@ -316,53 +498,68 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
       if (!creds) return;
       try {
         const name = await exportBackupZip(user, creds);
-        showToast(`Protected ZIP Backup downloaded: ${name}`, 'ok');
+        showToast(
+          activeDirLabel ? `✓ Saved ZIP in ${activeDirLabel}: ${name}` : `Protected ZIP Backup downloaded: ${name}`,
+          'ok'
+        );
         await paint();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'ZIP backup failed', 'err');
       }
     });
+
     container.querySelector('#bk-json')?.addEventListener('click', async () => {
       const creds = validateCreds();
       if (!creds) return;
       try {
         const name = await exportBackupJson(user, creds);
-        showToast(`Protected JSON Backup downloaded: ${name}`, 'ok');
+        showToast(
+          activeDirLabel ? `✓ Saved JSON in ${activeDirLabel}: ${name}` : `Protected JSON Backup downloaded: ${name}`,
+          'ok'
+        );
         await paint();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'JSON backup failed', 'err');
       }
     });
+
     container.querySelector('#bk-xlsx')?.addEventListener('click', async () => {
       const backupName = (nameEl?.value || '').trim();
       const name = await exportBackupExcel(user, { backupName });
-      showToast(`Restorable Excel Backup downloaded: ${name}`, 'ok');
+      showToast(
+        activeDirLabel ? `✓ Saved Excel in ${activeDirLabel}: ${name}` : `Restorable Excel Backup downloaded: ${name}`,
+        'ok'
+      );
+      await paint();
     });
 
+    // 1-Click Restore from files listed in the Backup Folder
+    container.querySelectorAll<HTMLButtonElement>('[data-folder-restore]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fileName = btn.dataset.folderRestore!;
+        try {
+          const bytes = await fetchBackupFileFromFolder(fileName);
+          await loadBackupBytesForRestore(fileName, bytes);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Could not open backup file', 'err');
+        }
+      });
+    });
+
+    // Native Desktop Restore File Picker (opens directly in active Backup Folder, All Files supported)
+    container.querySelector('#bk-pick-file-desktop')?.addEventListener('click', async () => {
+      if (!desktopApi?.pickRestoreFile) return;
+      const res = await desktopApi.pickRestoreFile(activeDirLabel);
+      if (res.canceled || !res.fileName || !res.base64Data) return;
+      await loadBackupBytesForRestore(res.fileName, base64ToUint8(res.base64Data));
+    });
+
+    // Web / Mobile file input fallback
     container.querySelector('#bk-file')?.addEventListener('change', async (e) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
-      try {
-        const buf = new Uint8Array(await file.arrayBuffer());
-        inspectedBackup = await inspectBackupBytes(file.name, buf);
-        restoreFilename = file.name;
-        parsedRestore = inspectedBackup.isProtected ? null : inspectedBackup.payload;
-        if (inspectedBackup.isProtected) {
-          showToast(
-            lang === 'ne'
-              ? `"${inspectedBackup.backupName}" पासवर्ड सुरक्षित छ। अनलक गर्न पासवर्ड राख्नुहोस्।`
-              : `"${inspectedBackup.backupName}" is password-protected. Enter password to unlock.`,
-            'ok'
-          );
-        } else {
-          showToast(`Backup "${inspectedBackup.backupName}" verified! Choose datasets to restore.`, 'ok');
-        }
-        await paint();
-      } catch (err) {
-        inspectedBackup = null;
-        parsedRestore = null;
-        showToast(err instanceof Error ? err.message : 'Invalid backup file', 'err');
-      }
+      const buf = new Uint8Array(await file.arrayBuffer());
+      await loadBackupBytesForRestore(file.name, buf);
     });
 
     container.querySelector('#bk-unlock-btn')?.addEventListener('click', async () => {
@@ -407,6 +604,15 @@ export async function renderBackupView(container: HTMLElement, ctx: AppContext):
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Restore failed', 'err');
       }
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-restsnap]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const snap = snapshots.find((s) => s.id === b.dataset.restsnap);
+        if (!snap) return;
+        const bytes = new TextEncoder().encode(snap.dataJson);
+        await loadBackupBytesForRestore(`${snap.label}.json`, bytes);
+      });
     });
 
     container.querySelectorAll<HTMLButtonElement>('[data-dlsnap]').forEach((b) => {

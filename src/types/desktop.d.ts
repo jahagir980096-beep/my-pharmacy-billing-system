@@ -19,5 +19,13 @@ interface Window {
     checkForUpdates: () => Promise<{ version: string }>;
     installUpdateFromZip: () => Promise<{ installed: boolean }>;
     onUpdateStatus: (callback: (status: DesktopUpdateStatus) => void) => () => void;
+    chooseBackupFolder?: (currentPath?: string) => Promise<{ canceled: boolean; folderPath: string | null }>;
+    openBackupFolder?: (folderPath?: string) => Promise<{ ok: boolean; folderPath?: string; error?: string }>;
+    pickRestoreFile?: (defaultFolder?: string) => Promise<{
+      canceled: boolean;
+      fileName?: string;
+      fullPath?: string;
+      base64Data?: string;
+    }>;
   };
 }

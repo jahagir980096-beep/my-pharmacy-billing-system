@@ -567,7 +567,11 @@ export async function exportBackupJson(
     serialized = JSON.stringify(data, null, 2);
   }
 
-  triggerFileDownload(new Blob([serialized], { type: 'application/json' }), filename);
+  const jsonBytes = new TextEncoder().encode(serialized);
+  const savedOnDisk = await saveFileToServerBackupFolder(filename, jsonBytes);
+  if (!(typeof window !== 'undefined' && window.pharmacyDesktop?.isDesktop && savedOnDisk.ok)) {
+    triggerFileDownload(new Blob([serialized], { type: 'application/json' }), filename);
+  }
   await db.put('backupSnapshots', {
     id: generateId('snap'),
     label: cleanName ? `${cleanName}${hasPassword ? ' (🔒)' : ''}` : filename,
@@ -679,10 +683,13 @@ export async function exportBackupExcel(
   const bytes = buildFullBackupExcelBytes(data);
   const fileTag = cleanName ? `${sanitizeFilenamePart(cleanName)}_` : '';
   const filename = `MyPharmacy_${fileTag}${data.dateAd}.xlsx`;
-  triggerFileDownload(
-    new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    filename
-  );
+  const savedOnDisk = await saveFileToServerBackupFolder(filename, bytes);
+  if (!(typeof window !== 'undefined' && window.pharmacyDesktop?.isDesktop && savedOnDisk.ok)) {
+    triggerFileDownload(
+      new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      filename
+    );
+  }
   await appendAuditLog({
     entityType: 'backup',
     entityId: filename,
@@ -810,7 +817,10 @@ export async function exportBackupZip(
     password: options?.password,
     createdByUser: user.fullName,
   });
-  triggerFileDownload(new Blob([bytes], { type: 'application/zip' }), filename);
+  const savedOnDisk = await saveFileToServerBackupFolder(filename, bytes);
+  if (!(typeof window !== 'undefined' && window.pharmacyDesktop?.isDesktop && savedOnDisk.ok)) {
+    triggerFileDownload(new Blob([bytes], { type: 'application/zip' }), filename);
+  }
 
   const snapshot: BackupSnapshot = {
     id: generateId('snap'),
@@ -1379,5 +1389,130 @@ export async function tryAutoRestoreOnAppOpen(): Promise<{
     counts: restoredCounts,
   };
 }
+
+export interface BackupFolderFileEntry {
+  name: string;
+  ext: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface BackupFolderInfo {
+  supported: boolean;
+  defaultDir: string;
+  customDir: string;
+  activeDir: string;
+  files: BackupFolderFileEntry[];
+}
+
+export function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export async function getBackupFolderInfo(): Promise<BackupFolderInfo> {
+  if (typeof fetch === 'undefined' || typeof window === 'undefined') {
+    return { supported: false, defaultDir: '', customDir: '', activeDir: '', files: [] };
+  }
+  try {
+    const res = await fetch('/api/backup/folder', { cache: 'no-store' });
+    if (!res.ok) {
+      return { supported: false, defaultDir: '', customDir: '', activeDir: '', files: [] };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      defaultDir?: string;
+      customDir?: string;
+      activeDir?: string;
+      files?: BackupFolderFileEntry[];
+    };
+    if (!data.ok) {
+      return { supported: false, defaultDir: '', customDir: '', activeDir: '', files: [] };
+    }
+    return {
+      supported: true,
+      defaultDir: data.defaultDir || '',
+      customDir: data.customDir || '',
+      activeDir: data.activeDir || data.defaultDir || '',
+      files: Array.isArray(data.files) ? data.files : [],
+    };
+  } catch {
+    return { supported: false, defaultDir: '', customDir: '', activeDir: '', files: [] };
+  }
+}
+
+export async function setBackupFolderPath(folderPath: string): Promise<{
+  ok: boolean;
+  activeDir?: string;
+  customDir?: string;
+  files?: BackupFolderFileEntry[];
+  error?: string;
+}> {
+  if (typeof fetch === 'undefined' || typeof window === 'undefined') {
+    return { ok: false, error: 'Local server not available' };
+  }
+  try {
+    const res = await fetch('/api/backup/folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folderPath }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      activeDir?: string;
+      customDir?: string;
+      files?: BackupFolderFileEntry[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not set backup folder' };
+    }
+    return {
+      ok: true,
+      activeDir: data.activeDir || '',
+      customDir: data.customDir || '',
+      files: Array.isArray(data.files) ? data.files : [],
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function saveFileToServerBackupFolder(
+  fileName: string,
+  bytes: Uint8Array
+): Promise<{ ok: boolean; fullPath?: string; folderPath?: string }> {
+  if (typeof fetch === 'undefined' || typeof window === 'undefined') {
+    return { ok: false };
+  }
+  try {
+    const res = await fetch('/api/backup/save-to-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName,
+        base64Data: uint8ToBase64(bytes),
+      }),
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as { ok?: boolean; fullPath?: string; folderPath?: string };
+    return { ok: Boolean(data.ok), fullPath: data.fullPath, folderPath: data.folderPath };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchBackupFileFromFolder(fileName: string): Promise<Uint8Array> {
+  const res = await fetch(`/api/backup/folder/file?name=${encodeURIComponent(fileName)}`, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`Could not load "${fileName}" from backup folder`);
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 
 

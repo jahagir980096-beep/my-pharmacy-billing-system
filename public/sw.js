@@ -1,4 +1,4 @@
-const CACHE_NAME = 'my-pharmacy-pos-v17';
+const CACHE_NAME = 'my-pharmacy-pos-v21';
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

@@ -4,13 +4,39 @@ const os = require('node:os');
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 
 const execFileAsync = promisify(execFile);
 let mainWindow = null;
 let httpServer = null;
 let updateStatus = { state: 'idle', version: '' };
+let isInstallingUpdate = false;
+
+async function flushBackupSilentlyBeforeUpdate() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    await Promise.race([
+      mainWindow.webContents.executeJavaScript(
+        'window.__pharmacyBackupBeforeClose ? window.__pharmacyBackupBeforeClose() : true',
+        true
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('timeout'), 4000)),
+    ]);
+  } catch {
+    // Best-effort only; never block update installation
+  }
+}
+
+function closeEmbeddedServerSafely() {
+  if (!httpServer) return;
+  try {
+    httpServer.close();
+  } catch {
+    // ignore if already closed
+  }
+  httpServer = null;
+}
 
 function publishUpdateStatus(status) {
   updateStatus = status;
@@ -43,10 +69,14 @@ function setupAutoUpdater() {
     });
     console.log(`[updater] Downloaded ${Math.round(progress.percent)}%`);
   });
-  autoUpdater.on('update-downloaded', (info) => {
+  autoUpdater.on('update-downloaded', async (info) => {
     publishUpdateStatus({ state: 'downloaded', version: info.version });
-    console.log(`[updater] Downloaded ${info.version}; installing and restarting`);
-    autoUpdater.quitAndInstall(false, true);
+    console.log(`[updater] Downloaded ${info.version}; installing silently and restarting`);
+    await flushBackupSilentlyBeforeUpdate();
+    isInstallingUpdate = true;
+    closeEmbeddedServerSafely();
+    // isSilent=true (no Everyone/User wizard or prompts), isForceRunAfter=true (auto-launch app immediately)
+    autoUpdater.quitAndInstall(true, true);
   });
   autoUpdater.on('error', (error) => {
     publishUpdateStatus({ state: 'error', version: app.getVersion(), message: error.message });
@@ -137,20 +167,6 @@ function registerUpdateHandlers() {
       throw new Error(`Could not verify update ZIP: ${error.message}`);
     }
 
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: 'Install Pharmacy update',
-      message: 'Install the selected Pharmacy update and close the app?',
-      detail: `Installer: ${path.basename(installerPath)}\nOnly install ZIP files obtained from the official public release.`,
-      buttons: ['Cancel', 'Install update'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (response !== 1) {
-      await fs.rm(tempDir, { recursive: true, force: true });
-      return { installed: false };
-    }
-
     const powershellPath = path.join(
       process.env.SystemRoot || 'C:\\Windows',
       'System32',
@@ -161,8 +177,9 @@ function registerUpdateHandlers() {
     const installScript = [
       '$ErrorActionPreference = "Stop"',
       'while (Get-Process -Id ([int]$env:PHARMACY_APP_PID) -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }',
-      'try { Start-Process -FilePath $env:PHARMACY_INSTALLER -Wait } finally { Remove-Item -LiteralPath $env:PHARMACY_UPDATE_DIR -Recurse -Force -ErrorAction SilentlyContinue }',
+      'try { Start-Process -FilePath $env:PHARMACY_INSTALLER -ArgumentList @("--updated", "/S", "--force-run") -Wait } finally { Remove-Item -LiteralPath $env:PHARMACY_UPDATE_DIR -Recurse -Force -ErrorAction SilentlyContinue }',
     ].join('; ');
+    await flushBackupSilentlyBeforeUpdate();
     const installerProcess = spawn(
       powershellPath,
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', installScript],
@@ -189,8 +206,67 @@ function registerUpdateHandlers() {
     }
     installerProcess.unref();
     publishUpdateStatus({ state: 'offline-installing', version: app.getVersion() });
+    isInstallingUpdate = true;
+    closeEmbeddedServerSafely();
     app.quit();
     return { installed: true };
+  });
+}
+
+function registerBackupHandlers() {
+  ipcMain.handle('backup:choose-folder', async (_event, currentPath) => {
+    const opts = {
+      title: 'Select Backup Folder (ब्याकअप फोल्डर छान्नुहोस्)',
+      buttonLabel: 'Select Backup Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    if (typeof currentPath === 'string' && currentPath.trim()) {
+      opts.defaultPath = currentPath.trim();
+    }
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, opts);
+    if (canceled || !filePaths[0]) {
+      return { canceled: true, folderPath: null };
+    }
+    return { canceled: false, folderPath: filePaths[0] };
+  });
+
+  ipcMain.handle('backup:open-folder', async (_event, folderPath) => {
+    const target = typeof folderPath === 'string' && folderPath.trim()
+      ? folderPath.trim()
+      : path.join(app.getPath('userData'), 'pharmacy-data', 'backups');
+    await fs.mkdir(target, { recursive: true });
+    const errMsg = await shell.openPath(target);
+    if (errMsg) {
+      return { ok: false, error: errMsg };
+    }
+    return { ok: true, folderPath: target };
+  });
+
+  ipcMain.handle('backup:pick-restore-file', async (_event, defaultFolder) => {
+    const opts = {
+      title: 'Select Backup File to Restore (.json / .xlsx / .zip)',
+      buttonLabel: 'Open Backup File',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Pharmacy Backup Files', extensions: ['json', 'xlsx', 'zip'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    };
+    if (typeof defaultFolder === 'string' && defaultFolder.trim()) {
+      opts.defaultPath = defaultFolder.trim();
+    }
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, opts);
+    if (canceled || !filePaths[0]) {
+      return { canceled: true };
+    }
+    const filePath = filePaths[0];
+    const bytes = await fs.readFile(filePath);
+    return {
+      canceled: false,
+      fileName: path.basename(filePath),
+      fullPath: filePath,
+      base64Data: bytes.toString('base64'),
+    };
   });
 }
 
@@ -209,11 +285,18 @@ async function startEmbeddedServer() {
 
 async function createWindow() {
   const port = await startEmbeddedServer();
+  const workArea = screen.getPrimaryDisplay().workArea;
   mainWindow = new BrowserWindow({
-    width: 1366,
-    height: 860,
-    minWidth: 1024,
-    minHeight: 680,
+    x: workArea.x,
+    y: workArea.y,
+    width: workArea.width,
+    height: workArea.height,
+    minWidth: Math.min(900, workArea.width),
+    minHeight: Math.min(560, workArea.height),
+    show: false,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
     title: 'MY PHARMACY BILLING SYSTEM',
     backgroundColor: '#fff5f8',
     autoHideMenuBar: true,
@@ -224,11 +307,26 @@ async function createWindow() {
     },
   });
 
+  let startupShown = false;
+  const openFullMaximized = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isMaximized()) mainWindow.maximize();
+    if (!startupShown || !mainWindow.isVisible()) {
+      startupShown = true;
+      mainWindow.show();
+    }
+    mainWindow.focus();
+  };
+
+  mainWindow.once('ready-to-show', openFullMaximized);
+
   await mainWindow.loadURL(`http://localhost:${port}`);
+  openFullMaximized();
   let allowClose = false;
   let closeInProgress = false;
   mainWindow.on('close', async (e) => {
-    if (allowClose) return;
+    if (allowClose || isInstallingUpdate) return;
     e.preventDefault();
     if (closeInProgress) return;
     closeInProgress = true;
@@ -270,12 +368,40 @@ async function createWindow() {
   });
 }
 
-app.whenReady().then(async () => {
-  registerUpdateHandlers();
-  await createWindow();
-  setupAutoUpdater();
-});
-app.on('window-all-closed', () => {
-  if (httpServer) httpServer.close();
-  if (process.platform !== 'darwin') app.quit();
-});
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isMaximized()) mainWindow.maximize();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    registerUpdateHandlers();
+    registerBackupHandlers();
+    await createWindow();
+    setupAutoUpdater();
+  });
+
+  app.on('activate', async () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      await createWindow();
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isMaximized()) mainWindow.maximize();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    closeEmbeddedServerSafely();
+    if (process.platform !== 'darwin') app.quit();
+  });
+}
