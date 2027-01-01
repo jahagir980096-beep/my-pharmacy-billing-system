@@ -5,6 +5,7 @@ import type { BillPrintLanguage, Invoice, ShopSettings } from '../types';
 import { formatAdSlash, toNepaliDigits } from '../utils/bsCalendar';
 import { formatNepalAddress } from '../utils/nepalAddress';
 import { numberToEnglishWords, numberToNepaliWords } from '../utils/numberToWords';
+import { romanizedToNepali } from '../utils/nepaliTransliterate';
 import { downloadTextPdf } from './pdfAndQr';
 
 export function escHtml(str: unknown): string {
@@ -41,7 +42,7 @@ export function renderNepalBillPadHtml(
   printLang: BillPrintLanguage = 'both'
 ): string {
   const shopNameEn = settings.pharmacyName || 'MY PHARMACY';
-  const shopNameNe = settings.pharmacyNameNe || '';
+  const shopNameNe = (settings.pharmacyNameNe || '').trim() || romanizedToNepali(shopNameEn);
   const addrEn = formatNepalAddress(settings.address, 'en');
   const addrNe = formatNepalAddress(settings.address, 'ne');
 
@@ -83,7 +84,13 @@ export function renderNepalBillPadHtml(
       <tr>
         <td class="c-center">${sn}</td>
         <td>
-          <div class="item-title">${escHtml(item.medicineName)}</div>
+          <div class="item-title">${escHtml(
+            printLang === 'both' && item.medicineNameNe && item.medicineNameNe !== item.medicineName
+              ? `${item.medicineName} (${item.medicineNameNe})`
+              : printLang === 'ne' && item.medicineNameNe
+              ? item.medicineNameNe
+              : item.medicineName
+          )}</div>
           ${
             settings.printer.showBatchExpiry
               ? `<div class="item-meta">Batch: ${escHtml(item.batchNumber)} | Exp: ${escHtml(item.expiryDate)}</div>`
@@ -284,7 +291,7 @@ export function renderThermalReceiptHtml(
 ): string {
   const is58 = settings.printer.paperWidth === '58mm';
   const shopNameEn = settings.pharmacyName || 'MY PHARMACY';
-  const shopNameNe = settings.pharmacyNameNe || '';
+  const shopNameNe = (settings.pharmacyNameNe || '').trim() || romanizedToNepali(shopNameEn);
   const addrEn = formatNepalAddress(settings.address, 'en');
   const addrNe = formatNepalAddress(settings.address, 'ne');
   const docTitle =
@@ -299,7 +306,13 @@ export function renderThermalReceiptHtml(
       (it) => `
     <tr>
       <td>
-        <div class="th-med">${escHtml(it.medicineName)}</div>
+        <div class="th-med">${escHtml(
+          printLang === 'both' && it.medicineNameNe && it.medicineNameNe !== it.medicineName
+            ? `${it.medicineName} (${it.medicineNameNe})`
+            : printLang === 'ne' && it.medicineNameNe
+            ? it.medicineNameNe
+            : it.medicineName
+        )}</div>
         ${settings.printer.showBatchExpiry ? `<div class="th-sub">B:${escHtml(it.batchNumber)} E:${escHtml(it.expiryDate)}</div>` : ''}
         <div class="th-sub">@${it.displayRate.toFixed(2)}${it.discountAmount > 0 ? ` (-${it.discountAmount.toFixed(2)})` : ''}</div>
       </td>

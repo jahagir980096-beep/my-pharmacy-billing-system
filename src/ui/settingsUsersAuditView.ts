@@ -13,6 +13,13 @@ import {
   evaluateAppLicense,
 } from '../utils/licenseService';
 import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
+import {
+  DEFAULT_PRICE_CODE_CIPHER,
+  encodePriceCode,
+  formatPriceCodeLegend,
+  isValidPriceCodeCipher,
+  normalizePriceCodeCipher,
+} from '../utils/priceCode';
 import { openModal, showToast, type AppContext } from './helpers';
 import { mountDualDatePicker, mountNepalAddressPicker } from './pickers';
 import { mountUpdatePanel } from './updatePanel';
@@ -137,6 +144,29 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ss-autopr" ${form.printer.autoPrint ? 'checked' : ''} style="accent-color:#db2777;" /> Auto Print on Save</label>
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ss-shlogo" ${form.printer.showLogo ? 'checked' : ''} style="accent-color:#db2777;" /> Show Logo on Bill</label>
           <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ss-shbat" ${form.printer.showBatchExpiry ? 'checked' : ''} style="accent-color:#db2777;" /> Show Batch & Expiry on Bill</label>
+        </div>
+      </div>
+
+      <div class="card grid" style="gap:10px;">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="font-size:13.5px;color:#831843;">4. 🔑 Secret Cost Price Code (बारकोड गुप्त प्राइस कोड — 10 अक्षर)</strong>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;">
+            <input type="checkbox" id="ss-show-pcode" ${form.showPriceCodeOnLabel !== false ? 'checked' : ''} style="accent-color:#db2777;" />
+            Show Price Code on Barcode Label
+          </label>
+        </div>
+        <div style="font-size:11.5px;color:#64748b;line-height:1.45;">
+          ग्राहक को बारकोड पर सिर्फ <strong>Selling Price</strong> दिखेगा — Cost की जगह आपका यह <strong>10-अक्षर वाला गुप्त कोड</strong> छपेगा। (उदाहरण: <code>ABCDEFGHIJ</code> या <code>BLACKHORSE</code>)
+        </div>
+        <div class="grid grid-2" style="gap:10px;align-items:center;">
+          <div class="field">
+            <label>10-Letter Code (Digits 1 2 3 4 5 6 7 8 9 0)</label>
+            <input id="ss-pricecode" class="input mono" maxlength="10" style="text-transform:uppercase;font-weight:900;letter-spacing:2px;font-size:15px!important;" value="${escHtml(normalizePriceCodeCipher(form.priceCodeCipher || DEFAULT_PRICE_CODE_CIPHER))}" placeholder="ABCDEFGHIJ" />
+          </div>
+          <div class="card-pink" style="padding:8px 12px;font-size:11.5px;">
+            <div id="ss-pcode-legend" class="mono" style="font-weight:800;color:#831843;">${escHtml(formatPriceCodeLegend(form.priceCodeCipher))}</div>
+            <div id="ss-pcode-sample" style="color:#475569;margin-top:4px;font-weight:700;">Sample: Cost Rs.125 → <strong class="mono">${escHtml(encodePriceCode(125, form.priceCodeCipher))}</strong> • Cost Rs.450 → <strong class="mono">${escHtml(encodePriceCode(450, form.priceCodeCipher))}</strong></div>
+          </div>
         </div>
       </div>
 
@@ -295,6 +325,20 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
     ssNameNeCtrl.setEnabled(true);
   });
 
+  const pcodeInp = container.querySelector('#ss-pricecode') as HTMLInputElement | null;
+  const pcodeLegend = container.querySelector('#ss-pcode-legend') as HTMLElement | null;
+  const pcodeSample = container.querySelector('#ss-pcode-sample') as HTMLElement | null;
+  pcodeInp?.addEventListener('input', () => {
+    const clean = pcodeInp.value.toUpperCase().replace(/[^A-Z0-9!@#$%&*]/g, '').slice(0, 10);
+    pcodeInp.value = clean;
+    if (isValidPriceCodeCipher(clean)) {
+      if (pcodeLegend) pcodeLegend.textContent = formatPriceCodeLegend(clean);
+      if (pcodeSample) {
+        pcodeSample.innerHTML = `Sample: Cost Rs.125 → <strong class="mono">${escHtml(encodePriceCode(125, clean))}</strong> • Cost Rs.450 → <strong class="mono">${escHtml(encodePriceCode(450, clean))}</strong>`;
+      }
+    }
+  });
+
   container.querySelector('#shop-settings-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     ssNameNeCtrl.convertNow();
@@ -336,6 +380,11 @@ export async function renderSettingsView(container: HTMLElement, ctx: AppContext
         showLogo: (container.querySelector('#ss-shlogo') as HTMLInputElement).checked,
         showBatchExpiry: (container.querySelector('#ss-shbat') as HTMLInputElement).checked,
       },
+      priceCodeCipher: (() => {
+        const raw = (container.querySelector('#ss-pricecode') as HTMLInputElement | null)?.value || '';
+        return isValidPriceCodeCipher(raw) ? raw.toUpperCase() : normalizePriceCodeCipher(form.priceCodeCipher);
+      })(),
+      showPriceCodeOnLabel: (container.querySelector('#ss-show-pcode') as HTMLInputElement | null)?.checked ?? true,
       updatedAt: new Date().toISOString(),
       version: (settings.version || 1) + 1,
     };

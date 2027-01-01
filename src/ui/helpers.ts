@@ -83,7 +83,7 @@ export function openInvoicePreviewModal(invoice: Invoice, settings: ShopSettings
           <button type="button" class="tab-btn" data-blang="en">English Only</button>
         </div>
       </div>
-      <div id="invoice-preview-host" style="background:#fdf2f8;padding:12px;border-radius:14px;overflow-x:auto;"></div>
+      <div id="invoice-preview-host" style="background:#f1f5f9;padding:12px;border-radius:14px;overflow-x:auto;"></div>
     `,
     footerHtml: `
       <button type="button" class="btn btn-soft" data-pdf>⬇ PDF Download</button>

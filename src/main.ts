@@ -20,6 +20,7 @@ import type { Language, ShopSettings, User } from './types';
 import { getTodayDualDate } from './utils/bsCalendar';
 import { evaluateAppLicense } from './utils/licenseService';
 import { renderAuthScreen } from './ui/authView';
+import { renderGuestPreview } from './ui/guestPreviewView';
 import { renderBackupView } from './ui/backupView';
 import { renderBillsView } from './ui/billsView';
 import { renderDashboardView } from './ui/dashboardView';
@@ -70,6 +71,7 @@ class PharmacyApp {
   private navHistory: string[] = ['dashboard'];
   private navIndex = 0;
   private mobileMenuOpen = false;
+  private guestPreviewMode = false;
   private syncTimer: number | null = null;
   private stopUpdateBadge: (() => void) | null = null;
 
@@ -380,6 +382,20 @@ class PharmacyApp {
   }
 
   private async render(): Promise<void> {
+    if (this.guestPreviewMode) {
+      renderGuestPreview({
+        container: this.root,
+        settings: this.settings,
+        lang: this.lang,
+        onLangChange: (l) => this.setLang(l),
+        onExit: () => {
+          this.guestPreviewMode = false;
+          this.render();
+        },
+      });
+      return;
+    }
+
     if (!this.settings.setupCompleted || this.users.length === 0) {
       renderAuthScreen({
         container: this.root,
@@ -388,6 +404,10 @@ class PharmacyApp {
         users: this.users,
         lang: this.lang,
         onLangChange: (l) => this.setLang(l),
+        onGuestPreview: () => {
+          this.guestPreviewMode = true;
+          this.render();
+        },
         onAuthenticated: async (u, updatedShop) => {
           this.currentUser = u;
           if (updatedShop) this.settings = updatedShop;
@@ -430,6 +450,10 @@ class PharmacyApp {
         users: this.users,
         lang: this.lang,
         onLangChange: (l) => this.setLang(l),
+        onGuestPreview: () => {
+          this.guestPreviewMode = true;
+          this.render();
+        },
         onAuthenticated: (u) => {
           this.currentUser = u;
           try {

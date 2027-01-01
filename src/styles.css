@@ -979,12 +979,12 @@ table.data-table tr:hover td { background: #fff9fb; }
 }
 
 /* ===================================================================== */
-/* CLASSIC NEPAL PINK BILL PAD (Matches attached photo-1.png + Bilingual) */
+/* CLASSIC NEPAL BILL PAD (White / Black & White — exact same design)    */
 /* ===================================================================== */
 .billpad-sheet {
-  background: #f5d6e2;
-  color: #4a152a;
-  border: 2px solid #7c2d4a;
+  background: #ffffff;
+  color: #000000;
+  border: 2px solid #000000;
   border-radius: 8px;
   padding: 14px 16px;
   max-width: 680px;
@@ -994,26 +994,26 @@ table.data-table tr:hover td { background: #fff9fb; }
 }
 .billpad-header { text-align: center; margin-bottom: 8px; }
 .billpad-logo { max-height: 44px; max-width: 120px; object-fit: contain; margin-bottom: 4px; }
-.billpad-shop-ne { font-size: 18px; font-weight: 900; color: #5b1834; }
-.billpad-shop-en { font-size: 19px; font-weight: 900; color: #5b1834; letter-spacing: 0.2px; }
-.billpad-sub { font-size: 11.5px; font-weight: 600; color: #5b1834; }
-.billpad-sub-sm { font-size: 10.5px; color: #5b1834; }
+.billpad-shop-ne { font-size: 18px; font-weight: 900; color: #000000; }
+.billpad-shop-en { font-size: 19px; font-weight: 900; color: #000000; letter-spacing: 0.2px; }
+.billpad-sub { font-size: 11.5px; font-weight: 600; color: #000000; }
+.billpad-sub-sm { font-size: 10.5px; color: #000000; }
 .billpad-tagline { font-size: 10.5px; font-style: italic; margin-top: 2px; }
 .billpad-doc-badge {
   display: inline-block;
   margin-top: 5px;
   padding: 2px 12px;
-  border: 1.5px solid #7c2d4a;
+  border: 1.5px solid #000000;
   border-radius: 4px;
   font-weight: 900;
   font-size: 11.5px;
-  background: rgba(255,255,255,0.45);
+  background: #ffffff;
 }
 
 .billpad-meta-grid { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; font-size: 11.5px; }
 .billpad-meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .meta-pan { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.pan-boxes { display: inline-flex; border: 1.5px solid #5b1834; background: rgba(255,255,255,0.55); }
+.pan-boxes { display: inline-flex; border: 1.5px solid #000000; background: #ffffff; }
 .pan-box {
   width: 18px;
   height: 20px;
@@ -1022,27 +1022,27 @@ table.data-table tr:hover td { background: #fff9fb; }
   justify-content: center;
   font-weight: 800;
   font-family: monospace;
-  border-right: 1px solid #5b1834;
+  border-right: 1px solid #000000;
   font-size: 12px;
 }
 .pan-box:last-child { border-right: none; }
 .meta-val { font-family: monospace; font-weight: 800; }
 .meta-fy { font-size: 10.5px; opacity: 0.85; }
-.meta-dots { flex: 1; border-bottom: 1px dotted #5b1834; padding-bottom: 1px; }
+.meta-dots { flex: 1; border-bottom: 1px dotted #000000; padding-bottom: 1px; }
 
-.billpad-table { width: 100%; border-collapse: collapse; border: 1.5px solid #5b1834; background: rgba(255,255,255,0.35); }
-.billpad-table th, .billpad-table td { border: 1px solid #5b1834; padding: 5px 6px; vertical-align: top; }
-.billpad-table th { background: rgba(124, 45, 74, 0.12); font-size: 11px; font-weight: 800; text-align: center; }
+.billpad-table { width: 100%; border-collapse: collapse; border: 1.5px solid #000000; background: #ffffff; }
+.billpad-table th, .billpad-table td { border: 1px solid #000000; padding: 5px 6px; vertical-align: top; }
+.billpad-table th { background: #ffffff; font-size: 11px; font-weight: 800; text-align: center; border-bottom: 1.5px solid #000000; }
 .billpad-table .filler-row td { height: 22px; }
 .billpad-table .c-center { text-align: center; }
 .billpad-table .c-right { text-align: right; }
 .billpad-table .item-title { font-weight: 800; }
 .billpad-table .item-meta { font-size: 10px; opacity: 0.85; }
 .billpad-table .words-cell { vertical-align: top; padding: 7px 8px; }
-.billpad-table .bw-line { border-bottom: 1px dotted #5b1834; padding: 2px 0; font-weight: 700; font-size: 11px; }
+.billpad-table .bw-line { border-bottom: 1px dotted #000000; padding: 2px 0; font-weight: 700; font-size: 11px; }
 .billpad-table .meta-pay-note { margin-top: 6px; font-size: 10.5px; }
 .billpad-table .sum-label { text-align: right; font-weight: 700; font-size: 11px; }
-.billpad-table .grand-row td { background: rgba(124, 45, 74, 0.14); font-size: 12.5px; }
+.billpad-table .grand-row td { background: #ffffff; font-size: 12.5px; font-weight: 900; border-top: 1.5px solid #000000; }
 
 .billpad-footer {
   display: flex;
@@ -1055,7 +1055,7 @@ table.data-table tr:hover td { background: #fff9fb; }
 .billpad-footer-note { flex: 1; }
 .billpad-footer-note .tax-line { font-size: 10px; margin-top: 2px; font-weight: 700; }
 .billpad-sign { text-align: center; min-width: 170px; }
-.billpad-sign .sign-line { border-top: 1px dotted #5b1834; margin-bottom: 4px; height: 20px; }
+.billpad-sign .sign-line { border-top: 1px dotted #000000; margin-bottom: 4px; height: 20px; }
 
 /* ===================================================================== */
 /* THERMAL RECEIPT (58mm & 80mm)                                         */
@@ -1065,7 +1065,7 @@ table.data-table tr:hover td { background: #fff9fb; }
   background: #ffffff;
   color: #000000;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Noto Sans Devanagari', monospace;
-  border: 1px solid var(--pink-200);
+  border: 1px solid #cbd5e1;
   border-radius: 8px;
   line-height: 1.3;
 }

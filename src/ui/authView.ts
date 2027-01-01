@@ -48,8 +48,9 @@ export function renderAuthScreen(params: {
   onLangChange: (l: Language) => void;
   onAuthenticated: (user: User, updatedSettings?: ShopSettings) => void;
   onLicenseRenewed?: (updatedSettings: ShopSettings) => void;
+  onGuestPreview?: () => void;
 }): void {
-  const { container, mode, settings, users, lang, onLangChange, onAuthenticated, onLicenseRenewed } = params;
+  const { container, mode, settings, users, lang, onLangChange, onAuthenticated, onLicenseRenewed, onGuestPreview } = params;
   const today = getTodayDualDate();
 
   if (mode === 'expired') {
@@ -239,6 +240,13 @@ export function renderAuthScreen(params: {
               }
               <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">${escHtml(t(lang, 'signIn'))}</button>
             </form>
+            ${
+              onGuestPreview
+                ? `<button type="button" id="auth-guest-btn" class="btn btn-soft" style="width:100%;margin-top:10px;padding:10px;font-weight:800;">👁 ${
+                    lang === 'ne' ? 'Guest हेर्नुहोस् (बिल र डेमो)' : 'Guest Preview — बिल और डेमो देखें'
+                  }</button>`
+                : ''
+            }
             <div id="auth-update-host" style="margin-top:16px;padding-top:14px;border-top:1px solid #fce7f3;"></div>
           </div>
         </div>`;
@@ -249,6 +257,7 @@ export function renderAuthScreen(params: {
       }
 
       container.querySelector('#auth-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
+      container.querySelector('#auth-guest-btn')?.addEventListener('click', () => onGuestPreview?.());
       container.querySelectorAll<HTMLButtonElement>('[data-lt]').forEach((b) => {
         b.addEventListener('click', () => {
           tab = b.dataset.lt as 'password' | 'pin';
@@ -463,6 +472,13 @@ export function renderAuthScreen(params: {
                 </div>
               </form>`
           }
+          ${
+            onGuestPreview
+              ? `<button type="button" id="setup-guest-btn" class="btn btn-soft" style="width:100%;margin-top:12px;padding:10px;font-weight:800;">👁 ${
+                  lang === 'ne' ? 'Guest हेर्नुहोस् (बिल र डेमो)' : 'Guest Preview — बिल और डेमो देखें'
+                }</button>`
+              : ''
+          }
           <div id="setup-update-host" style="margin-top:16px;padding-top:14px;border-top:1px solid #fce7f3;"></div>
         </div>
       </div>`;
@@ -473,6 +489,7 @@ export function renderAuthScreen(params: {
     }
 
     container.querySelector('#setup-lang-btn')?.addEventListener('click', () => onLangChange(lang === 'ne' ? 'en' : 'ne'));
+    container.querySelector('#setup-guest-btn')?.addEventListener('click', () => onGuestPreview?.());
     container.querySelectorAll<HTMLButtonElement>('[data-st]').forEach((b) => {
       b.addEventListener('click', () => {
         setupTab = b.dataset.st as typeof setupTab;

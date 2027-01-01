@@ -3,6 +3,7 @@ import { t } from '../i18n/translations';
 import { escHtml } from '../services/receiptRenderer';
 import { daysUntilDate, getTodayDualDate } from '../utils/bsCalendar';
 import { roundMoney } from '../utils/unitConversion';
+import { romanizedToNepali } from '../utils/nepaliTransliterate';
 import type { AppContext } from './helpers';
 import { openUpdateModal } from './updatePanel';
 
@@ -114,7 +115,13 @@ export async function renderDashboardView(container: HTMLElement, ctx: AppContex
       <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
         <div>
           <h2 style="margin:0;font-size:18px;font-weight:900;color:#500724;">
-            ${escHtml(lang === 'ne' && settings.pharmacyNameNe ? settings.pharmacyNameNe : settings.pharmacyName)}
+            ${escHtml(settings.pharmacyName)}
+            ${(() => {
+              const neName = (settings.pharmacyNameNe || '').trim() || romanizedToNepali(settings.pharmacyName || '');
+              return neName && neName !== settings.pharmacyName
+                ? `<span style="color:#be185d;font-weight:800;margin-left:8px;font-size:15.5px;">(${escHtml(neName)})</span>`
+                : '';
+            })()}
           </h2>
           <div style="font-size:12px;color:#64748b;margin-top:2px;" class="tabular-nums">
             ${escHtml(today.bs)} BS • ${escHtml(today.ad)} AD

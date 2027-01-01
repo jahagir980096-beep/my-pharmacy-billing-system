@@ -1,9 +1,17 @@
 import { appendAuditLog, db, enqueueSyncRecord } from '../db/database';
+import {
+  deriveDistinctUnitBarcodes,
+  generateFreshUnitBarcodeSet,
+  medicineToLabelItem,
+  openBarcodePrintModal,
+} from '../services/barcodePrinter';
 import { openBarcodeScannerModal } from '../services/barcodeScanner';
 import { escHtml } from '../services/receiptRenderer';
 import type { Medicine, MedicineBatch, Supplier } from '../types';
 import { daysUntilDate, formatAdDate } from '../utils/bsCalendar';
 import { generateId } from '../utils/crypto';
+import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
+import { encodePriceCode } from '../utils/priceCode';
 import { calculatePurchasePieces, decomposeStockPieces, normalizeConversion, roundMoney } from '../utils/unitConversion';
 import { openModal, showToast, type AppContext } from './helpers';
 
@@ -55,7 +63,7 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
   container.innerHTML = `
     <div class="grid" style="gap:12px;">
       <div class="card" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px 14px;">
-        <div style="display:flex;flex:1;flex-wrap:wrap;gap:8px;min-width:220px;">
+        <div style="display:flex;flex:1;flex-wrap:wrap;gap:8px;min-width:220px;align-items:center;">
           <input id="med-search" type="text" class="input" style="flex:1;min-width:200px;" placeholder="${
             lang === 'ne'
               ? '🔍 नाम, Generic, Barcode वा Company खोज्नुहोस्...'
@@ -65,14 +73,20 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             <option value="">${lang === 'ne' ? 'सबै वर्ग (All Categories)' : 'All Categories'}</option>
             ${CATEGORIES.map((c) => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('')}
           </select>
+          <div id="med-stats" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
         </div>
-        ${
-          user.permissions.manageMedicines
-            ? `<button type="button" id="btn-add-med" class="btn btn-primary">+ ${
-                lang === 'ne' ? 'नयाँ औषधि थप्नुहोस्' : 'Add Medicine'
-              }</button>`
-            : ''
-        }
+        <div style="display:flex;flex-wrap:wrap;gap:7px;">
+          <button type="button" id="btn-print-all-bc" class="btn btn-soft" title="Print Barcode Labels">🏷 ${
+            lang === 'ne' ? 'बारकोड प्रिन्ट' : 'Print Barcodes'
+          }</button>
+          ${
+            user.permissions.manageMedicines
+              ? `<button type="button" id="btn-add-med" class="btn btn-primary">+ ${
+                  lang === 'ne' ? 'नयाँ औषधि थप्नुहोस्' : 'Add Medicine'
+                }</button>`
+              : ''
+          }
+        </div>
       </div>
       <div class="card" id="med-table-host"></div>
     </div>`;
@@ -89,7 +103,14 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
     const bodyHtml = `
       <form id="med-form" class="grid" style="gap:14px;">
         <div class="grid grid-3">
-          <div class="field"><label>Medicine Name *</label><input id="mf-name" class="input" value="${escHtml(existing?.name || '')}" placeholder="PARACETAMOL 500 MG" required /></div>
+          <div class="field"><label>Medicine Name (English) *</label><input id="mf-name" class="input" value="${escHtml(existing?.name || '')}" placeholder="PARACETAMOL 500 MG" required /></div>
+          <div class="field">
+            <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span>नेपाली नाम (Auto Nepali)</span>
+              <button type="button" id="mf-auto-ne" class="btn btn-soft btn-sm" style="padding:1px 6px;font-size:10px;" title="Auto-convert from English name">↻ Auto</button>
+            </label>
+            <input id="mf-namene" class="input" value="${escHtml(existing?.nameNe || (existing?.name ? romanizedToNepali(existing.name) : ''))}" placeholder="पारासिटामोल 500 एमजी" />
+          </div>
           <div class="field"><label>Generic Name</label><input id="mf-gen" class="input" value="${escHtml(existing?.genericName || '')}" placeholder="Acetaminophen" /></div>
           <div class="field"><label>Brand Name</label><input id="mf-brand" class="input" value="${escHtml(existing?.brandName || '')}" placeholder="Cetamol / Niko" /></div>
           <div class="field"><label>Company Name</label><input id="mf-comp" class="input" value="${escHtml(existing?.companyName || '')}" placeholder="Nepal Pharma Lab" /></div>
@@ -104,13 +125,15 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             </select>
           </div>
           <div class="field"><label>Strength (mg, ml, etc.)</label><input id="mf-str" class="input" value="${escHtml(existing?.strength || '')}" placeholder="500 mg / 100 ml" /></div>
-          <div class="field"><label>Barcode</label>
+          <div class="field"><label>Barcode (Piece / Base)</label>
             <div style="display:flex;gap:5px;">
               <input id="mf-bar" class="input mono" value="${escHtml(existing?.barcode || '')}" placeholder="Scan / Generate" style="flex:1;min-width:0;" />
               <button type="button" id="mf-scan-bar" class="btn btn-soft btn-sm" title="Scan Barcode">📷</button>
               <button type="button" id="mf-gen-bar" class="btn btn-soft btn-sm">Gen</button>
             </div>
           </div>
+          <div class="field"><label>Strip Barcode (पत्ता — 891…)</label><input id="mf-stripbar" class="input mono" value="${escHtml(existing?.stripBarcode || '')}" placeholder="Auto: 891…" /></div>
+          <div class="field"><label>Box Barcode (बक्स — 892…)</label><input id="mf-boxbar" class="input mono" value="${escHtml(existing?.boxBarcode || '')}" placeholder="Auto: 892…" /></div>
           <div class="field"><label>Rack Number</label><input id="mf-rack" class="input" value="${escHtml(existing?.rackNumber || '')}" placeholder="A-04" /></div>
           <div class="field"><label>Minimum Stock (Pieces)</label><input id="mf-min" type="number" min="0" class="input" value="${existing?.minStockPieces ?? 20}" /></div>
           <div class="field"><label>Supplier Name</label>
@@ -154,18 +177,38 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
         ${
           !isEdit
             ? `
-            <div class="card">
-              <strong style="display:block;font-size:12px;color:#831843;margin-bottom:8px;">Initial Batch & Opening Stock (Optional)</strong>
+            <div class="card" style="border:1.5px solid #f9a8d4;background:#fffafd;">
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+                <strong style="font-size:13px;color:#831843;">📦 ${
+                  lang === 'ne'
+                    ? 'ओपनिङ स्टक थप्नुहोस् (Box / Strip / Piece — तत्काल स्टकमा जोडिन्छ)'
+                    : 'Opening Stock — Add Boxes / Strips / Pieces Now'
+                }</strong>
+                <span style="font-size:11px;color:#64748b;font-weight:700;">Auto-added to Stock & POS</span>
+              </div>
               <div class="grid grid-3">
-                <div class="field"><label>Batch Number</label><input id="mf-bno" class="input" placeholder="B-2026-01" /></div>
+                <div class="field"><label>Batch Number</label><input id="mf-bno" class="input mono" value="OPEN-${today.replace(/-/g, '').slice(2)}" placeholder="B-2026-01" /></div>
                 <div class="field"><label>Manufacturing Date</label><input id="mf-mfg" type="date" class="input" value="${today}" /></div>
                 <div class="field"><label>Expiry Date</label><input id="mf-exp" type="date" class="input" value="${expDefault}" /></div>
                 <div class="field" id="w-ib"><label>Opening Boxes</label><input id="mf-ib" type="number" min="0" class="input" value="0" /></div>
                 <div class="field" id="w-is"><label>Opening Strips</label><input id="mf-is" type="number" min="0" class="input" value="0" /></div>
-                <div class="field"><label>Opening Pieces</label><input id="mf-ip" type="number" min="0" class="input" value="0" /></div>
+                <div class="field"><label id="mf-ip-lbl">Opening Pieces</label><input id="mf-ip" type="number" min="0" class="input" value="0" /></div>
               </div>
+              <div id="mf-stock-preview" style="margin-top:9px;padding:8px 10px;border-radius:10px;font-size:12px;font-weight:800;"></div>
             </div>`
-            : ''
+            : (() => {
+                const exBatches = batches.filter((b) => b.medicineId === existing!.id);
+                const exTotalPcs = exBatches.reduce((s, b) => s + Math.max(0, b.totalPieces), 0);
+                const exDecomp = decomposeStockPieces(exTotalPcs, existing!);
+                return `
+            <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;border:1.5px solid #f9a8d4;background:#fffafd;padding:10px 12px;">
+              <div>
+                <div style="font-size:11px;color:#64748b;font-weight:700;">Current Stock (${exBatches.length} ${exBatches.length === 1 ? 'batch' : 'batches'})</div>
+                <div class="tabular-nums" style="font-size:14px;font-weight:900;color:${exTotalPcs > 0 ? '#047857' : '#be123c'};">${escHtml(exDecomp.formatted)}</div>
+              </div>
+              <button type="button" id="mf-open-stock" class="btn btn-primary btn-sm">+ ${lang === 'ne' ? 'स्टक थप्नुहोस् (Add Stock)' : 'Add Stock / Batches'}</button>
+            </div>`;
+              })()
         }
       </form>`;
 
@@ -185,6 +228,34 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
       `,
       onMount(root, close) {
         root.querySelector('[data-cancel]')?.addEventListener('click', close);
+        root.querySelector('#mf-open-stock')?.addEventListener('click', () => {
+          if (!existing) return;
+          close();
+          openBatchesModal(existing);
+        });
+        const nameEnInput = root.querySelector('#mf-name') as HTMLInputElement;
+        const nameNeInput = root.querySelector('#mf-namene') as HTMLInputElement;
+        let manualNe = Boolean(existing?.nameNe?.trim());
+        const neCtrl = attachNepaliInput(nameNeInput, {
+          defaultEnabled: true,
+          lang,
+          onValueChange: () => {
+            manualNe = Boolean(nameNeInput.value.trim());
+          },
+        });
+        nameEnInput.addEventListener('input', () => {
+          if (!manualNe) {
+            nameNeInput.value = nameEnInput.value.trim() ? romanizedToNepali(nameEnInput.value) : '';
+          }
+        });
+        nameNeInput.addEventListener('input', () => {
+          manualNe = Boolean(nameNeInput.value.trim());
+        });
+        root.querySelector('#mf-auto-ne')?.addEventListener('click', () => {
+          manualNe = false;
+          nameNeInput.value = nameEnInput.value.trim() ? romanizedToNepali(nameEnInput.value) : '';
+          showToast(lang === 'ne' ? 'नेपाली नाम स्वतः तयार भयो' : 'Nepali name auto-filled', 'ok');
+        });
         const hasBox = root.querySelector('#mf-hasbox') as HTMLInputElement;
         const hasStrip = root.querySelector('#mf-hasstrip') as HTMLInputElement;
         const spb = root.querySelector('#mf-spb') as HTMLInputElement;
@@ -193,8 +264,14 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
         const bp = root.querySelector('#mf-bp') as HTMLInputElement;
         const sp = root.querySelector('#mf-sp') as HTMLInputElement;
         const pp = root.querySelector('#mf-pp') as HTMLInputElement;
+        const buyInput = root.querySelector('#mf-buy') as HTMLInputElement;
         const base = root.querySelector('#mf-base') as HTMLInputElement;
         const formula = root.querySelector('#mf-formula') as HTMLElement;
+        const ib = root.querySelector('#mf-ib') as HTMLInputElement | null;
+        const isEl = root.querySelector('#mf-is') as HTMLInputElement | null;
+        const ip = root.querySelector('#mf-ip') as HTMLInputElement | null;
+        const ipLbl = root.querySelector('#mf-ip-lbl') as HTMLElement | null;
+        const stockPreview = root.querySelector('#mf-stock-preview') as HTMLElement | null;
 
         const syncConversion = () => {
           const hb = hasBox.checked;
@@ -216,11 +293,58 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             ppb.readOnly = false;
           }
           const u = base.value.trim() || 'Piece';
+          if (ipLbl) ipLbl.textContent = `Opening ${u}s`;
+          const buyPcVal = Math.max(0, Number(buyInput.value) || 0);
+          const pPerBoxVal = Math.max(1, Number(ppb.value) || 1);
           const parts: string[] = [];
           if (hb) parts.push(`1 Box = ${hs ? `${spb.value} Strips = ` : ''}${ppb.value} ${u}s (Rs.${bp.value || 0})`);
           if (hs) parts.push(`1 Strip = ${pps.value} ${u}s (Rs.${sp.value || 0})`);
           parts.push(`1 ${u} = Rs.${pp.value || 0}`);
+          if (buyPcVal > 0 && hb) parts.push(`Buy/Box ≈ Rs.${roundMoney(buyPcVal * pPerBoxVal).toFixed(2)}`);
+          if (buyPcVal > 0) {
+            const pcCode = encodePriceCode(buyPcVal, settings.priceCodeCipher);
+            const stripCode = hs ? encodePriceCode(roundMoney(buyPcVal * Math.max(1, Number(pps.value) || 1)), settings.priceCodeCipher) : '';
+            const boxCode = hb ? encodePriceCode(roundMoney(buyPcVal * pPerBoxVal), settings.priceCodeCipher) : '';
+            const codeParts: string[] = [];
+            if (pcCode) codeParts.push(`Pc:${pcCode}`);
+            if (stripCode) codeParts.push(`Strip:${stripCode}`);
+            if (boxCode) codeParts.push(`Box:${boxCode}`);
+            if (codeParts.length > 0) parts.push(`🔑 Cost Code [${codeParts.join(' | ')}]`);
+          }
           formula.textContent = parts.join('   •   ');
+
+          if (stockPreview && ib && isEl && ip) {
+            const cfgPreview = normalizeConversion({
+              hasBox: hb,
+              hasStrip: hs,
+              baseUnitName: u,
+              stripsPerBox: Number(spb.value) || 1,
+              piecesPerStrip: Number(pps.value) || 1,
+              piecesPerBox: Number(ppb.value) || 1,
+            });
+            const bq = hb ? Math.max(0, Math.floor(Number(ib.value) || 0)) : 0;
+            const sq = hs ? Math.max(0, Math.floor(Number(isEl.value) || 0)) : 0;
+            const pq = Math.max(0, Math.floor(Number(ip.value) || 0));
+            const totalPcs = calculatePurchasePieces(cfgPreview, bq, sq, pq);
+            if (totalPcs > 0) {
+              const breakdown: string[] = [];
+              if (bq > 0) breakdown.push(`${bq} Box`);
+              if (sq > 0) breakdown.push(`${sq} Strip`);
+              if (pq > 0) breakdown.push(`${pq} ${u}`);
+              stockPreview.style.background = '#ecfdf5';
+              stockPreview.style.color = '#065f46';
+              stockPreview.style.border = '1px solid #a7f3d0';
+              stockPreview.textContent = `✓ Opening Stock to be added: ${breakdown.join(' + ')} = ${totalPcs} ${u}s`;
+            } else {
+              stockPreview.style.background = '#fffbeb';
+              stockPreview.style.color = '#92400e';
+              stockPreview.style.border = '1px solid #fde68a';
+              stockPreview.textContent =
+                lang === 'ne'
+                  ? `ℹ ओपनिङ स्टक 0 छ — अहिले Box / Strip / ${u} हाल्नुहोस् वा पछि "+ Add Stock" / Purchase बाट थप्नुहोस्।`
+                  : `ℹ Opening stock is 0 — enter Boxes, Strips, or ${u}s above to stock immediately (or use "+ Add Stock" / Purchases later).`;
+            }
+          }
         };
 
         // Smart Medicine Type defaults (no forced strip for Syrup/Injection/Cream)
@@ -244,8 +368,8 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
           syncConversion();
         });
 
-        [hasBox, hasStrip, spb, pps, ppb, bp, sp, pp, base].forEach((el) =>
-          el.addEventListener('input', syncConversion)
+        [hasBox, hasStrip, spb, pps, ppb, bp, sp, pp, buyInput, base, ib, isEl, ip].forEach((el) =>
+          el?.addEventListener('input', syncConversion)
         );
         hasBox.addEventListener('change', syncConversion);
         hasStrip.addEventListener('change', syncConversion);
@@ -260,6 +384,19 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             syncConversion();
           }
         });
+        // Auto-multiply Strip & Box selling prices when Piece Price changes (if 0)
+        pp.addEventListener('change', () => {
+          const pcVal = Number(pp.value) || 0;
+          if (pcVal > 0) {
+            if (hasStrip.checked && Number(sp.value) === 0) {
+              sp.value = String(roundMoney(pcVal * Math.max(1, Number(pps.value) || 1)));
+            }
+            if (hasBox.checked && Number(bp.value) === 0) {
+              bp.value = String(roundMoney(pcVal * Math.max(1, Number(ppb.value) || 1)));
+            }
+            syncConversion();
+          }
+        });
 
         root.querySelector('#mf-scan-bar')?.addEventListener('click', () => {
           openBarcodeScannerModal({
@@ -267,21 +404,36 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             title: lang === 'ne' ? 'औषधि बारकोड स्क्यान' : 'Scan Medicine Barcode',
             onDetected: (code) => {
               (root.querySelector('#mf-bar') as HTMLInputElement).value = code;
+              const derived = deriveDistinctUnitBarcodes({
+                id: existing?.id || 'med_0',
+                name: (root.querySelector('#mf-name') as HTMLInputElement).value || 'MED',
+                barcode: code,
+              });
+              const sEl = root.querySelector('#mf-stripbar') as HTMLInputElement;
+              const bEl = root.querySelector('#mf-boxbar') as HTMLInputElement;
+              if (sEl && !sEl.value.trim()) sEl.value = derived.stripBarcode;
+              if (bEl && !bEl.value.trim()) bEl.value = derived.boxBarcode;
               showToast(`${lang === 'ne' ? 'बारकोड स्क्यान भयो' : 'Barcode scanned'}: ${code}`, 'ok');
             },
           });
         });
 
         root.querySelector('#mf-gen-bar')?.addEventListener('click', () => {
-          (root.querySelector('#mf-bar') as HTMLInputElement).value = `890${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+          const fresh = generateFreshUnitBarcodeSet();
+          (root.querySelector('#mf-bar') as HTMLInputElement).value = fresh.pieceBarcode;
+          (root.querySelector('#mf-stripbar') as HTMLInputElement).value = fresh.stripBarcode;
+          (root.querySelector('#mf-boxbar') as HTMLInputElement).value = fresh.boxBarcode;
+          showToast('Generated 3 distinct numeric barcodes (890 PC / 891 Strip / 892 Box)', 'ok');
         });
 
         syncConversion();
 
         root.querySelector('#med-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const name = (root.querySelector('#mf-name') as HTMLInputElement).value.trim();
+          neCtrl.convertNow();
+          const name = nameEnInput.value.trim();
           if (!name) return;
+          const nameNe = nameNeInput.value.trim() || romanizedToNepali(name);
 
           const cfg = normalizeConversion({
             hasBox: hasBox.checked,
@@ -303,6 +455,7 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
           const med: Medicine = {
             id: existing?.id || generateId('med'),
             name,
+            nameNe,
             genericName: (root.querySelector('#mf-gen') as HTMLInputElement).value.trim(),
             brandName: (root.querySelector('#mf-brand') as HTMLInputElement).value.trim(),
             companyName: (root.querySelector('#mf-comp') as HTMLInputElement).value.trim(),
@@ -310,6 +463,8 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             medicineType: (root.querySelector('#mf-type') as HTMLSelectElement).value,
             strength: (root.querySelector('#mf-str') as HTMLInputElement).value.trim(),
             barcode: (root.querySelector('#mf-bar') as HTMLInputElement).value.trim(),
+            stripBarcode: (root.querySelector('#mf-stripbar') as HTMLInputElement).value.trim(),
+            boxBarcode: (root.querySelector('#mf-boxbar') as HTMLInputElement).value.trim(),
             minStockPieces: Math.max(0, Math.floor(Number((root.querySelector('#mf-min') as HTMLInputElement).value) || 0)),
             rackNumber: (root.querySelector('#mf-rack') as HTMLInputElement).value.trim(),
             supplierId: supObj?.id || existing?.supplierId || '',
@@ -337,19 +492,21 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
           await db.put('medicines', med);
           await enqueueSyncRecord('medicines', med.id, med);
 
+          let addedOpeningPcs = 0;
           if (!isEdit) {
             const bno = (root.querySelector('#mf-bno') as HTMLInputElement).value.trim();
             const initBoxes = Number((root.querySelector('#mf-ib') as HTMLInputElement).value) || 0;
             const initStrips = Number((root.querySelector('#mf-is') as HTMLInputElement).value) || 0;
             const initPieces = Number((root.querySelector('#mf-ip') as HTMLInputElement).value) || 0;
             const totalPcs = calculatePurchasePieces(med, initBoxes, initStrips, initPieces);
-            if (bno || totalPcs > 0) {
+            if (totalPcs > 0) {
+              addedOpeningPcs = totalPcs;
               const exp = (root.querySelector('#mf-exp') as HTMLInputElement).value || expDefault;
               const mfg = (root.querySelector('#mf-mfg') as HTMLInputElement).value || today;
               const batch: MedicineBatch = {
                 id: generateId('bat'),
                 medicineId: med.id,
-                batchNumber: bno || `B-${Date.now().toString().slice(-5)}`,
+                batchNumber: bno || `OPEN-${today.replace(/-/g, '').slice(2)}`,
                 mfgDate: mfg,
                 expiryDate: exp,
                 purchasePricePiece: buyPc,
@@ -360,7 +517,7 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
                 rackNumber: med.rackNumber,
                 supplierId: med.supplierId,
                 supplierName: med.supplierName,
-                status: daysUntilDate(exp, today) <= 0 ? 'expired' : totalPcs === 0 ? 'depleted' : 'active',
+                status: daysUntilDate(exp, today) <= 0 ? 'expired' : 'active',
                 createdAt: nowIso,
                 updatedAt: nowIso,
                 version: 1,
@@ -374,14 +531,21 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             entityType: 'medicine',
             entityId: med.id,
             action: isEdit ? 'UPDATE_MEDICINE' : 'CREATE_MEDICINE',
-            summary: `${isEdit ? 'Updated' : 'Added'} medicine "${med.name}" (${med.strength})`,
+            summary: `${isEdit ? 'Updated' : 'Added'} medicine "${med.name}" (${med.strength})${addedOpeningPcs > 0 ? ` with +${addedOpeningPcs} opening pcs` : ''}`,
             beforeData: existing,
             afterData: med,
             user,
           });
 
           close();
-          showToast(isEdit ? 'Medicine updated!' : 'Medicine saved to database!', 'ok');
+          showToast(
+            isEdit
+              ? 'Medicine updated!'
+              : addedOpeningPcs > 0
+              ? `${med.name} saved + ${addedOpeningPcs} ${med.baseUnitName}s added to stock!`
+              : `${med.name} saved! Click "+ Add Stock" or Purchases to add stock.`,
+            'ok'
+          );
           await reload();
         });
       },
@@ -390,20 +554,58 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
 
   const openBatchesModal = (med: Medicine) => {
     const today = formatAdDate();
-    const expDef = formatAdDate(new Date(Date.now() + 365 * 86400000));
+    const expDef = formatAdDate(new Date(Date.now() + 730 * 86400000));
     const medBatches = batches.filter((b) => b.medicineId === med.id);
+    const currentTotalPcs = medBatches.reduce((s, b) => s + Math.max(0, b.totalPieces), 0);
+    const defaultBatchNo = `B-${today.replace(/-/g, '').slice(2)}-${medBatches.length + 1}`;
+    const defaultBuyBox = roundMoney((med.purchasePriceBox || med.purchasePricePiece * med.piecesPerBox) || 0);
+    const unitInfoParts: string[] = [];
+    if (med.hasBox) unitInfoParts.push(`1 Box = ${med.hasStrip ? `${med.stripsPerBox} Strip = ` : ''}${med.piecesPerBox} ${med.baseUnitName}s`);
+    if (med.hasStrip) unitInfoParts.push(`1 Strip = ${med.piecesPerStrip} ${med.baseUnitName}s`);
+    if (unitInfoParts.length === 0) unitInfoParts.push(`Unit: ${med.baseUnitName}`);
 
+    const medNeLabel = (med.nameNe || '').trim() || romanizedToNepali(med.name);
     openModal({
-      title: `Batches — ${med.name} (${med.strength})`,
-      size: 'md',
+      title: `📦 Stock & Batches — ${med.name}${medNeLabel && medNeLabel !== med.name ? ` / ${medNeLabel}` : ''} ${med.strength ? `(${med.strength})` : ''}`,
+      size: 'lg',
       bodyHtml: `
-        <div class="table-wrap" style="margin-bottom:14px;">
+        <div class="card" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;margin-bottom:12px;background:#fffafd;border:1px solid #fbcfe8;">
+          <div>
+            <div style="font-size:11px;color:#64748b;font-weight:700;">Current Total Stock</div>
+            <div class="tabular-nums" style="font-size:15px;font-weight:900;color:${currentTotalPcs > 0 ? '#047857' : '#be123c'};">${escHtml(decomposeStockPieces(currentTotalPcs, med).formatted)}</div>
+          </div>
+          <div style="font-size:11.5px;font-weight:800;color:#831843;">${escHtml(unitInfoParts.join('   •   '))}</div>
+        </div>
+        ${
+          user.permissions.manageMedicines
+            ? `
+            <form id="add-batch-form" class="card-pink grid" style="gap:10px;margin-bottom:14px;">
+              <strong style="font-size:13px;color:#831843;">➕ ${lang === 'ne' ? 'स्टक थप्नुहोस् (Add Stock — Box / Strip / Piece)' : 'Add Stock (Box / Strip / Piece)'}</strong>
+              <div class="grid grid-3">
+                <div class="field"><label>Batch No *</label><input id="ab-no" class="input mono" required value="${escHtml(defaultBatchNo)}" placeholder="B-102" /></div>
+                <div class="field"><label>Mfg Date</label><input id="ab-mfg" type="date" class="input" value="${today}" /></div>
+                <div class="field"><label>Expiry Date *</label><input id="ab-exp" type="date" class="input" value="${expDef}" required /></div>
+                ${med.hasBox ? `<div class="field"><label>Boxes to Add</label><input id="ab-b" type="number" min="0" class="input" value="1" /></div>` : ''}
+                ${med.hasStrip ? `<div class="field"><label>Strips to Add</label><input id="ab-s" type="number" min="0" class="input" value="${med.hasBox ? 0 : 1}" /></div>` : ''}
+                <div class="field"><label>${escHtml(med.baseUnitName)}s to Add</label><input id="ab-p" type="number" min="0" class="input" value="${!med.hasBox && !med.hasStrip ? 1 : 0}" /></div>
+                ${med.hasBox ? `<div class="field"><label>Buy Price / Box (Rs.)</label><input id="ab-buy-box" type="number" step="0.01" min="0" class="input" value="${defaultBuyBox}" /></div>` : ''}
+                <div class="field"><label>Buy Price / ${escHtml(med.baseUnitName)} (Rs.)</label><input id="ab-buy" type="number" step="0.01" min="0" class="input" value="${med.purchasePricePiece}" /></div>
+                <div class="field"><label>Rack</label><input id="ab-rack" class="input" value="${escHtml(med.rackNumber)}" /></div>
+              </div>
+              <div id="ab-preview" style="padding:8px 10px;border-radius:10px;font-size:12px;font-weight:800;"></div>
+              <div style="display:flex;justify-content:flex-end;">
+                <button type="submit" class="btn btn-primary">✓ ${lang === 'ne' ? 'स्टक सेभ गर्नुहोस् (Save Stock)' : 'Save & Add Stock'}</button>
+              </div>
+            </form>`
+            : ''
+        }
+        <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Batch</th><th>Mfg → Expiry</th><th>Stock</th><th>Buy/Sell Pc</th><th>Status</th></tr></thead>
+            <thead><tr><th>Batch</th><th>Mfg → Expiry</th><th>Available Stock</th><th>Buy/Sell Pc</th><th>Status</th><th style="text-align:right;">Label</th></tr></thead>
             <tbody>
               ${
                 medBatches.length === 0
-                  ? `<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:16px;">No batches yet</td></tr>`
+                  ? `<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:16px;">No batches yet — add stock above</td></tr>`
                   : medBatches
                       .map((b) => {
                         const d = daysUntilDate(b.expiryDate, today);
@@ -413,6 +615,7 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
                           <td class="tabular-nums" style="font-weight:700;">${escHtml(decomposeStockPieces(b.totalPieces, med).formatted)}</td>
                           <td class="tabular-nums">Rs.${b.purchasePricePiece} / Rs.${b.sellingPricePiece}</td>
                           <td><span class="badge ${d <= 0 ? 'badge-solid-red' : b.totalPieces <= 0 ? 'badge-amber' : 'badge-green'}">${d <= 0 ? 'EXPIRED' : b.totalPieces <= 0 ? 'EMPTY' : 'ACTIVE'}</span></td>
+                          <td style="text-align:right;"><button type="button" class="btn btn-outline btn-sm" data-bc-batch="${b.id}" title="Print Barcode for this Batch">🏷</button></td>
                         </tr>`;
                       })
                       .join('')
@@ -420,71 +623,157 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
             </tbody>
           </table>
         </div>
-        ${
-          user.permissions.manageMedicines
-            ? `
-            <form id="add-batch-form" class="card-pink grid">
-              <strong style="font-size:12px;color:#831843;">+ Add Stock Batch</strong>
-              <div class="grid grid-3">
-                <div class="field"><label>Batch No *</label><input id="ab-no" class="input" required placeholder="B-102" /></div>
-                <div class="field"><label>Mfg Date</label><input id="ab-mfg" type="date" class="input" value="${today}" /></div>
-                <div class="field"><label>Expiry Date *</label><input id="ab-exp" type="date" class="input" value="${expDef}" required /></div>
-                ${med.hasBox ? `<div class="field"><label>Boxes</label><input id="ab-b" type="number" min="0" class="input" value="0" /></div>` : ''}
-                ${med.hasStrip ? `<div class="field"><label>Strips</label><input id="ab-s" type="number" min="0" class="input" value="0" /></div>` : ''}
-                <div class="field"><label>${escHtml(med.baseUnitName)}s</label><input id="ab-p" type="number" min="0" class="input" value="0" /></div>
-                <div class="field"><label>Buy Price / Pc</label><input id="ab-buy" type="number" step="0.01" class="input" value="${med.purchasePricePiece}" /></div>
-                <div class="field"><label>Rack</label><input id="ab-rack" class="input" value="${escHtml(med.rackNumber)}" /></div>
-                <div class="field" style="justify-content:flex-end;"><button type="submit" class="btn btn-primary">Save Batch</button></div>
-              </div>
-            </form>`
-            : ''
-        }
       `,
       onMount(root, close) {
+        root.querySelectorAll<HTMLButtonElement>('[data-bc-batch]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const b = medBatches.find((x) => x.id === btn.dataset.bcBatch);
+            if (!b) return;
+            openBarcodePrintModal({
+              items: [
+                medicineToLabelItem(med, {
+                  batchNumber: b.batchNumber,
+                  expiryDate: b.expiryDate,
+                  mrp: b.mrp || med.mrp,
+                  piecePrice: b.sellingPricePiece || med.piecePrice,
+                  purchasePricePiece: b.purchasePricePiece || med.purchasePricePiece,
+                  defaultCopies: 1,
+                }),
+              ],
+              settings,
+              lang,
+              user,
+            });
+          });
+        });
+        const bInput = root.querySelector('#ab-b') as HTMLInputElement | null;
+        const sInput = root.querySelector('#ab-s') as HTMLInputElement | null;
+        const pInput = root.querySelector('#ab-p') as HTMLInputElement | null;
+        const buyBoxInput = root.querySelector('#ab-buy-box') as HTMLInputElement | null;
+        const buyPcInput = root.querySelector('#ab-buy') as HTMLInputElement | null;
+        const previewEl = root.querySelector('#ab-preview') as HTMLElement | null;
+
+        const updatePreview = () => {
+          if (!previewEl) return;
+          const bq = Number(bInput?.value || 0);
+          const sq = Number(sInput?.value || 0);
+          const pq = Number(pInput?.value || 0);
+          const pcs = calculatePurchasePieces(med, bq, sq, pq);
+          const buyPcVal = Number(buyPcInput?.value || 0);
+          const estCost = roundMoney(pcs * buyPcVal);
+          if (pcs > 0) {
+            const parts: string[] = [];
+            if (med.hasBox && bq > 0) parts.push(`${bq} Box`);
+            if (med.hasStrip && sq > 0) parts.push(`${sq} Strip`);
+            if (pq > 0) parts.push(`${pq} ${med.baseUnitName}`);
+            const newTotal = decomposeStockPieces(currentTotalPcs + pcs, med).formatted;
+            previewEl.style.background = '#ecfdf5';
+            previewEl.style.color = '#065f46';
+            previewEl.style.border = '1px solid #a7f3d0';
+            previewEl.textContent = `✓ Adding: ${parts.join(' + ')} = +${pcs} ${med.baseUnitName}s  •  New Total Stock: ${newTotal}${estCost > 0 ? `  •  Cost: Rs.${estCost.toFixed(2)}` : ''}`;
+          } else {
+            previewEl.style.background = '#fffbeb';
+            previewEl.style.color = '#92400e';
+            previewEl.style.border = '1px solid #fde68a';
+            previewEl.textContent = `Enter Boxes, Strips, or ${med.baseUnitName}s (> 0) to add stock.`;
+          }
+        };
+
+        buyBoxInput?.addEventListener('input', () => {
+          const boxCost = Math.max(0, Number(buyBoxInput.value) || 0);
+          if (buyPcInput) buyPcInput.value = String(roundMoney(boxCost / Math.max(1, med.piecesPerBox)));
+          updatePreview();
+        });
+        buyPcInput?.addEventListener('input', () => {
+          const pcCost = Math.max(0, Number(buyPcInput.value) || 0);
+          if (buyBoxInput) buyBoxInput.value = String(roundMoney(pcCost * Math.max(1, med.piecesPerBox)));
+          updatePreview();
+        });
+        [bInput, sInput, pInput].forEach((el) => el?.addEventListener('input', updatePreview));
+        updatePreview();
+
         root.querySelector('#add-batch-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const bno = (root.querySelector('#ab-no') as HTMLInputElement).value.trim();
-          const bQty = Number((root.querySelector('#ab-b') as HTMLInputElement | null)?.value || 0);
-          const sQty = Number((root.querySelector('#ab-s') as HTMLInputElement | null)?.value || 0);
-          const pQty = Number((root.querySelector('#ab-p') as HTMLInputElement).value || 0);
+          const bno = (root.querySelector('#ab-no') as HTMLInputElement).value.trim() || defaultBatchNo;
+          const bQty = Number(bInput?.value || 0);
+          const sQty = Number(sInput?.value || 0);
+          const pQty = Number(pInput?.value || 0);
           const pcs = calculatePurchasePieces(med, bQty, sQty, pQty);
-          if (!bno || pcs <= 0) {
-            showToast('Enter batch number and quantity > 0', 'err');
+          if (pcs <= 0) {
+            showToast('Enter quantity greater than 0 (Boxes / Strips / Pieces)', 'err');
             return;
           }
-          const exp = (root.querySelector('#ab-exp') as HTMLInputElement).value;
+          const exp = (root.querySelector('#ab-exp') as HTMLInputElement).value || expDef;
+          const mfg = (root.querySelector('#ab-mfg') as HTMLInputElement).value || today;
+          const buyPcVal = roundMoney(Number(buyPcInput?.value || 0) || med.purchasePricePiece);
+          const rackVal = (root.querySelector('#ab-rack') as HTMLInputElement).value.trim() || med.rackNumber;
           const nowIso = new Date().toISOString();
-          const batch: MedicineBatch = {
-            id: generateId('bat'),
-            medicineId: med.id,
-            batchNumber: bno,
-            mfgDate: (root.querySelector('#ab-mfg') as HTMLInputElement).value || today,
-            expiryDate: exp,
-            purchasePricePiece: Number((root.querySelector('#ab-buy') as HTMLInputElement).value) || med.purchasePricePiece,
-            sellingPricePiece: med.piecePrice,
-            mrp: med.mrp,
-            totalPieces: pcs,
-            initialPieces: pcs,
-            rackNumber: (root.querySelector('#ab-rack') as HTMLInputElement).value.trim() || med.rackNumber,
-            supplierId: med.supplierId,
-            supplierName: med.supplierName,
-            status: daysUntilDate(exp, today) <= 0 ? 'expired' : 'active',
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            version: 1,
-          };
+
+          const existingBatch = medBatches.find(
+            (b) => b.batchNumber.trim().toLowerCase() === bno.toLowerCase()
+          );
+
+          const batch: MedicineBatch = existingBatch
+            ? {
+                ...existingBatch,
+                mfgDate: mfg || existingBatch.mfgDate,
+                expiryDate: exp || existingBatch.expiryDate,
+                purchasePricePiece: buyPcVal || existingBatch.purchasePricePiece,
+                sellingPricePiece: med.piecePrice || existingBatch.sellingPricePiece,
+                mrp: med.mrp || existingBatch.mrp,
+                totalPieces: existingBatch.totalPieces + pcs,
+                initialPieces: existingBatch.initialPieces + pcs,
+                rackNumber: rackVal,
+                status: daysUntilDate(exp, today) <= 0 ? 'expired' : 'active',
+                updatedAt: nowIso,
+                version: (existingBatch.version || 1) + 1,
+              }
+            : {
+                id: generateId('bat'),
+                medicineId: med.id,
+                batchNumber: bno,
+                mfgDate: mfg,
+                expiryDate: exp,
+                purchasePricePiece: buyPcVal,
+                sellingPricePiece: med.piecePrice,
+                mrp: med.mrp,
+                totalPieces: pcs,
+                initialPieces: pcs,
+                rackNumber: rackVal,
+                supplierId: med.supplierId,
+                supplierName: med.supplierName,
+                status: daysUntilDate(exp, today) <= 0 ? 'expired' : 'active',
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                version: 1,
+              };
+
           await db.put('batches', batch);
           await enqueueSyncRecord('batches', batch.id, batch);
+
+          if (buyPcVal > 0 && buyPcVal !== med.purchasePricePiece) {
+            const updatedMed: Medicine = {
+              ...med,
+              purchasePricePiece: buyPcVal,
+              purchasePriceBox: roundMoney(buyPcVal * Math.max(1, med.piecesPerBox)),
+              updatedAt: nowIso,
+              version: (med.version || 1) + 1,
+            };
+            await db.put('medicines', updatedMed);
+            await enqueueSyncRecord('medicines', updatedMed.id, updatedMed);
+          }
+
           await appendAuditLog({
             entityType: 'batch',
             entityId: batch.id,
-            action: 'ADD_BATCH',
-            summary: `Added batch ${batch.batchNumber} (+${pcs} pcs) for ${med.name}`,
+            action: existingBatch ? 'ADD_BATCH_STOCK' : 'ADD_BATCH',
+            summary: `${existingBatch ? 'Added stock to' : 'Created'} batch ${batch.batchNumber} (+${pcs} pcs) for ${med.name}`,
+            beforeData: existingBatch,
             afterData: batch,
             user,
           });
           close();
-          showToast(`Added batch ${batch.batchNumber} (+${pcs} pcs)`, 'ok');
+          showToast(`Stock added! +${pcs} ${med.baseUnitName}s (Batch ${batch.batchNumber})`, 'ok');
           await reload();
         });
       },
@@ -494,15 +783,34 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
   const renderList = () => {
     const q = query.trim().toLowerCase();
     const today = formatAdDate();
+    const statsEl = container.querySelector('#med-stats') as HTMLElement | null;
+    if (statsEl) {
+      let inStockCount = 0;
+      let outStockCount = 0;
+      for (const m of medicines) {
+        const pcs = batches.filter((b) => b.medicineId === m.id).reduce((s, b) => s + Math.max(0, b.totalPieces), 0);
+        if (pcs > 0) inStockCount++;
+        else outStockCount++;
+      }
+      statsEl.innerHTML = `
+        <span class="badge badge-pink">Items: ${medicines.length}</span>
+        <span class="badge badge-green">In Stock: ${inStockCount}</span>
+        ${outStockCount > 0 ? `<span class="badge badge-red">0 Stock: ${outStockCount}</span>` : ''}
+      `;
+    }
     const filtered = medicines.filter((m) => {
       if (category && m.category !== category) return false;
       if (!q) return true;
+      const mNe = ((m.nameNe || '').trim() || romanizedToNepali(m.name)).toLowerCase();
       return (
         m.name.toLowerCase().includes(q) ||
+        mNe.includes(q) ||
         m.genericName.toLowerCase().includes(q) ||
         m.brandName.toLowerCase().includes(q) ||
         m.companyName.toLowerCase().includes(q) ||
-        m.barcode.toLowerCase().includes(q)
+        m.barcode.toLowerCase().includes(q) ||
+        (m.stripBarcode || '').toLowerCase().includes(q) ||
+        (m.boxBarcode || '').toLowerCase().includes(q)
       );
     });
 
@@ -555,9 +863,11 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
                     daysUntilDate(b.expiryDate, today) > 0 &&
                     daysUntilDate(b.expiryDate, today) <= settings.nearExpiryAlertDays
                 );
+                const medNameNe = (m.nameNe || '').trim() || romanizedToNepali(m.name);
                 return `<tr>
                   <td>
                     <div style="font-weight:800;color:#0f172a;">${escHtml(m.name)} <span style="color:#be185d;">${escHtml(m.strength)}</span></div>
+                    ${medNameNe && medNameNe !== m.name ? `<div style="font-size:11.5px;font-weight:700;color:#831843;">${escHtml(medNameNe)}</div>` : ''}
                     <div style="font-size:11px;color:#64748b;">${escHtml(m.genericName || '—')} ${m.barcode ? `• #${escHtml(m.barcode)}` : ''}</div>
                   </td>
                   <td>
@@ -602,7 +912,8 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
                     </div>
                   </td>
                   <td style="text-align:right;white-space:nowrap;">
-                    <button type="button" class="btn btn-soft btn-sm" data-bat="${m.id}">Batches (${mb.length})</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-bc="${m.id}" title="Print Barcode Label">🏷</button>
+                    <button type="button" class="btn ${totalPcs === 0 ? 'btn-primary' : 'btn-soft'} btn-sm" data-bat="${m.id}">+ ${totalPcs === 0 ? 'Add Stock' : `Stock (${mb.length})`}</button>
                     ${user.permissions.manageMedicines ? `<button type="button" class="btn btn-outline btn-sm" data-edit="${m.id}">Edit</button>` : ''}
                     ${user.permissions.deleteMedicines ? `<button type="button" class="btn btn-danger-soft btn-sm" data-del="${m.id}">Del</button>` : ''}
                   </td>
@@ -613,6 +924,30 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
         </table>
       </div>`;
 
+    tableHost.querySelectorAll<HTMLButtonElement>('[data-bc]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const m = medicines.find((x) => x.id === b.dataset.bc);
+        if (!m) return;
+        const latestBatch = batches
+          .filter((bt) => bt.medicineId === m.id)
+          .sort((a, b2) => b2.expiryDate.localeCompare(a.expiryDate))[0];
+        openBarcodePrintModal({
+          items: [
+            medicineToLabelItem(m, {
+              batchNumber: latestBatch?.batchNumber,
+              expiryDate: latestBatch?.expiryDate,
+              mrp: latestBatch?.mrp || m.mrp,
+              piecePrice: latestBatch?.sellingPricePiece || m.piecePrice,
+              purchasePricePiece: latestBatch?.purchasePricePiece || m.purchasePricePiece,
+              defaultCopies: 1,
+            }),
+          ],
+          settings,
+          lang,
+          user,
+        });
+      });
+    });
     tableHost.querySelectorAll<HTMLButtonElement>('[data-bat]').forEach((b) => {
       b.addEventListener('click', () => {
         const m = medicines.find((x) => x.id === b.dataset.bat);
@@ -667,6 +1002,42 @@ export async function renderMedicinesView(container: HTMLElement, ctx: AppContex
     renderList();
   });
   container.querySelector('#btn-add-med')?.addEventListener('click', () => openMedicineFormModal());
+  container.querySelector('#btn-print-all-bc')?.addEventListener('click', () => {
+    const q = query.trim().toLowerCase();
+    const filtered = medicines.filter((m) => {
+      if (category && m.category !== category) return false;
+      if (!q) return true;
+      const mNe = ((m.nameNe || '').trim() || romanizedToNepali(m.name)).toLowerCase();
+      return (
+        m.name.toLowerCase().includes(q) ||
+        mNe.includes(q) ||
+        m.genericName.toLowerCase().includes(q) ||
+        m.brandName.toLowerCase().includes(q) ||
+        m.companyName.toLowerCase().includes(q) ||
+        m.barcode.toLowerCase().includes(q)
+      );
+    });
+    const labelItems = filtered.map((m) => {
+      const latestBatch = batches
+        .filter((bt) => bt.medicineId === m.id)
+        .sort((a, b2) => b2.expiryDate.localeCompare(a.expiryDate))[0];
+      return medicineToLabelItem(m, {
+        batchNumber: latestBatch?.batchNumber,
+        expiryDate: latestBatch?.expiryDate,
+        mrp: latestBatch?.mrp || m.mrp,
+        piecePrice: latestBatch?.sellingPricePiece || m.piecePrice,
+        purchasePricePiece: latestBatch?.purchasePricePiece || m.purchasePricePiece,
+        defaultCopies: 1,
+      });
+    });
+    openBarcodePrintModal({
+      items: labelItems,
+      settings,
+      lang,
+      user,
+      title: `🏷 Print Barcodes (${labelItems.length} items)`,
+    });
+  });
 
   await reload();
 }

@@ -95,6 +95,148 @@ const COMMON_NEPALI_WORDS: Record<string, string> = {
   thank: 'धन्यवाद',
   thanks: 'धन्यवाद',
 
+  // Common Nepal Medicines & Dosage Units
+  paracetamol: 'पारासिटामोल',
+  acetaminophen: 'एसिटामिनोफेन',
+  cetamol: 'सिटामोल',
+  niko: 'निको',
+  flexon: 'फ्लेक्सन',
+  sinex: 'साइनेक्स',
+  decolgen: 'डिकोल्जेन',
+  amoxicillin: 'एमोक्सिसिलिन',
+  amox: 'एमोक्स',
+  azithromycin: 'एजिथ्रोमाइसिन',
+  cefixime: 'सेफिक्जाइम',
+  ceftriaxone: 'सेफ्ट्रियाक्सोन',
+  ciprofloxacin: 'सिप्रोफ्लोक्सासिन',
+  metronidazole: 'मेट्रोनिडाजोल',
+  albendazole: 'अल्बेन्डाजोल',
+  pantoprazole: 'प्यान्टोप्राजोल',
+  pantop: 'प्यान्टोप',
+  omeprazole: 'ओमेप्राजोल',
+  esomeprazole: 'इसोमेप्राजोल',
+  rabeprazole: 'राबेप्राजोल',
+  ranitidine: 'रेनिटिडिन',
+  domperidone: 'डोम्पेरिडोन',
+  ondansetron: 'ओन्डान्सेट्रोन',
+  antacid: 'एन्टासिड',
+  digene: 'डाइजिन',
+  metformin: 'मेटफर्मिन',
+  glimepiride: 'ग्लिमेपिराइड',
+  amlodipine: 'एम्लोडिपिन',
+  losartan: 'लोसार्टान',
+  telmisartan: 'टेल्मिसार्टान',
+  atenolol: 'एटेनोलोल',
+  atorvastatin: 'एटोर्भास्टाटिन',
+  rosuvastatin: 'रोसुभास्टाटिन',
+  aspirin: 'एस्पिरिन',
+  ibuprofen: 'आइबुप्रोफेन',
+  diclofenac: 'डाइक्लोफेनाक',
+  nimesulide: 'निमेसुलाइड',
+  aceclofenac: 'एसिक्लोफेनाक',
+  mefenamic: 'मेफेनामिक',
+  tramadol: 'ट्रामाडोल',
+  cetirizine: 'सेटिरिजिन',
+  levocetirizine: 'लिभोसेटिरिजिन',
+  chlorpheniramine: 'क्लोरफेनिरामाइन',
+  montelukast: 'मोन्टेलुकास्ट',
+  salbutamol: 'साल्बुटामोल',
+  levosalbutamol: 'लिभोसाल्बुटामोल',
+  ambroxol: 'एम्ब्रोक्सोल',
+  dextromethorphan: 'डेक्स्ट्रोमेथोर्फान',
+  prednisolone: 'प्रेडनिसोलोन',
+  dexamethasone: 'डेक्सामेथासोन',
+  ors: 'ओआरएस',
+  jeevanjal: 'जीवनजल',
+  jivanjal: 'जीवनजल',
+  saline: 'सलाइन',
+  dextrose: 'डेक्सट्रोज',
+  vitamin: 'भिटामिन',
+  multivitamin: 'मल्टिभिटामिन',
+  calcium: 'क्याल्सियम',
+  zinc: 'जिङ्क',
+  iron: 'आइरन',
+  folic: 'फोलिक',
+  acid: 'एसिड',
+  bcomplex: 'बिकम्प्लेक्स',
+  complex: 'कम्प्लेक्स',
+  omega: 'ओमेगा',
+  protein: 'प्रोटिन',
+  betadine: 'बिटाडिन',
+  povidone: 'पोभिडोन',
+  iodine: 'आयोडिन',
+  cotton: 'कपास',
+  bandage: 'ब्यान्डेज',
+  syringe: 'सिरिन्ज',
+  mask: 'मास्क',
+  glove: 'ग्लोभ',
+  gloves: 'ग्लोभ्स',
+  sanitizer: 'स्यानिटाइजर',
+  thermometer: 'थर्मोमिटर',
+  tablet: 'ट्याब्लेट',
+  tablets: 'ट्याब्लेट',
+  tab: 'ट्याब',
+  tabs: 'ट्याब',
+  capsule: 'क्याप्सुल',
+  capsules: 'क्याप्सुल',
+  cap: 'क्याप',
+  caps: 'क्याप',
+  syrup: 'सिरप',
+  syp: 'सिरप',
+  suspension: 'सस्पेन्सन',
+  susp: 'सस्पेन्सन',
+  solution: 'सोलुसन',
+  injection: 'इन्जेक्सन',
+  inj: 'इन्जेक्सन',
+  drop: 'ड्रप',
+  drops: 'ड्रप्स',
+  cream: 'क्रिम',
+  ointment: 'ओइन्टमेन्ट',
+  oint: 'ओइन्टमेन्ट',
+  gel: 'जेल',
+  lotion: 'लोसन',
+  inhaler: 'इनहेलर',
+  spray: 'स्प्रे',
+  powder: 'पाउडर',
+  sachet: 'स्यासेट',
+  soap: 'साबुन',
+  oil: 'तेल',
+  balm: 'बाम',
+  bottle: 'बोतल',
+  strip: 'पत्ता',
+  box: 'बक्स',
+  piece: 'पिस',
+  forte: 'फोर्ट',
+  kid: 'किड',
+  kids: 'किड्स',
+  junior: 'जुनियर',
+  baby: 'बेबी',
+  extra: 'एक्स्ट्रा',
+  rapid: 'र्‍यापिड',
+  cold: 'कोल्ड',
+  cough: 'कफ',
+  flu: 'फ्लु',
+  pain: 'पेन',
+  relief: 'रिलिफ',
+  mg: 'एमजी',
+  ml: 'एमएल',
+  mcg: 'एमसीजी',
+  gm: 'ग्राम',
+  g: 'ग्राम',
+  kg: 'केजी',
+  iu: 'आइयु',
+  ds: 'डीएस',
+  sr: 'एसआर',
+  xr: 'एक्सआर',
+  er: 'ईआर',
+  cr: 'सीआर',
+  dt: 'डीटी',
+  iv: 'आइभी',
+  im: 'आइएम',
+  od: 'ओडी',
+  bd: 'बीडी',
+  tds: 'टीडीएस',
+
   // Nepali Pharmacy & Greeting words
   aushadhi: 'औषधि',
   ausadhi: 'औषधि',
@@ -526,12 +668,15 @@ export function transliterateWordToNepali(rawWord: string): string {
     return lead + COMMON_NEPALI_WORDS[lowerCore] + trail;
   }
 
+  // Normalize all-caps English words (e.g. "PARACETAMOL", "AMOXICILLIN") so M/N/T/D/S aren't treated as diacritic/retroflex markers
+  const work = /^[A-Z]{2,}$/.test(core) ? lowerCore : core;
+
   let out = '';
   let i = 0;
-  const len = core.length;
+  const len = work.length;
 
   while (i < len) {
-    const ch = core[i];
+    const ch = work[i];
 
     // Special diacritic markers
     if (ch === 'M') {
@@ -551,25 +696,25 @@ export function transliterateWordToNepali(rawWord: string): string {
     }
 
     // Try consonant
-    const cons = matchConsonant(core, i);
+    const cons = matchConsonant(work, i);
     if (cons) {
       const [cKey, cVal] = cons;
       i += cKey.length;
 
       // Explicit halanta right after consonant
-      if (core[i] === '\\') {
+      if (work[i] === '\\') {
         out += cVal + '्';
         i++;
         continue;
       }
 
       // Check for dependent vowel (matra)
-      const matra = matchVowel(core, i, MATRAS);
+      const matra = matchVowel(work, i, MATRAS);
       if (matra) {
         const [mKey, mVal] = matra;
         out += cVal + mVal;
         i += mKey.length;
-      } else if (i < len && matchConsonant(core, i)) {
+      } else if (i < len && matchConsonant(work, i)) {
         // Consonant cluster -> join with halanta (e.g., pr -> प्र, st -> स्त, kr -> क्र)
         out += cVal + '्';
       } else {
@@ -580,7 +725,7 @@ export function transliterateWordToNepali(rawWord: string): string {
     }
 
     // Try independent vowel
-    const vow = matchVowel(core, i, INDEP_VOWELS);
+    const vow = matchVowel(work, i, INDEP_VOWELS);
     if (vow) {
       const [vKey, vVal] = vow;
       out += vVal;

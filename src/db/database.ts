@@ -1094,12 +1094,19 @@ export async function createPurchaseTransaction(params: {
   const today = getTodayDualDate();
   const allBatches = await db.getAll('batches');
   const writes: Array<{ store: StoreName; record: unknown }> = [];
+  const batchByKey = new Map<string, MedicineBatch>();
+  for (const b of allBatches) {
+    batchByKey.set(`${b.medicineId}::${b.batchNumber.trim().toLowerCase()}`, b);
+  }
+  const touchedBatchIds = new Map<string, MedicineBatch>();
+  const medCache = new Map<string, Medicine>();
 
   for (const item of params.items) {
-    const match = allBatches.find(
-      (b) => b.medicineId === item.medicineId && b.batchNumber.toLowerCase() === item.batchNumber.trim().toLowerCase()
-    );
+    const cleanBno = item.batchNumber.trim();
+    const key = `${item.medicineId}::${cleanBno.toLowerCase()}`;
+    const match = batchByKey.get(key);
     if (match) {
+      const alreadyTouched = touchedBatchIds.has(match.id);
       const updatedBatch: MedicineBatch = {
         ...match,
         mfgDate: item.mfgDate || match.mfgDate,
@@ -1114,15 +1121,15 @@ export async function createPurchaseTransaction(params: {
         supplierName: supplier.name,
         status: daysUntilDate(item.expiryDate || match.expiryDate, today.ad) <= 0 ? 'expired' : 'active',
         updatedAt: nowIso,
-        version: (match.version || 1) + 1,
+        version: alreadyTouched ? match.version : (match.version || 1) + 1,
       };
-      writes.push({ store: 'batches', record: updatedBatch });
-      writes.push({ store: 'syncQueue', record: makeSyncQueueRecord('batches', updatedBatch.id, updatedBatch) });
+      batchByKey.set(key, updatedBatch);
+      touchedBatchIds.set(updatedBatch.id, updatedBatch);
     } else {
       const newBatch: MedicineBatch = {
         id: generateId('bat'),
         medicineId: item.medicineId,
-        batchNumber: item.batchNumber.trim(),
+        batchNumber: cleanBno,
         mfgDate: item.mfgDate,
         expiryDate: item.expiryDate,
         purchasePricePiece: item.purchasePricePerPiece,
@@ -1138,11 +1145,11 @@ export async function createPurchaseTransaction(params: {
         updatedAt: nowIso,
         version: 1,
       };
-      writes.push({ store: 'batches', record: newBatch });
-      writes.push({ store: 'syncQueue', record: makeSyncQueueRecord('batches', newBatch.id, newBatch) });
+      batchByKey.set(key, newBatch);
+      touchedBatchIds.set(newBatch.id, newBatch);
     }
 
-    const med = await db.get('medicines', item.medicineId);
+    const med = medCache.get(item.medicineId) || (await db.get('medicines', item.medicineId));
     if (med) {
       const updatedMed: Medicine = {
         ...med,
@@ -1152,11 +1159,19 @@ export async function createPurchaseTransaction(params: {
         supplierId: supplier.id,
         supplierName: supplier.name,
         updatedAt: nowIso,
-        version: (med.version || 1) + 1,
+        version: medCache.has(item.medicineId) ? med.version : (med.version || 1) + 1,
       };
-      writes.push({ store: 'medicines', record: updatedMed });
-      writes.push({ store: 'syncQueue', record: makeSyncQueueRecord('medicines', updatedMed.id, updatedMed) });
+      medCache.set(item.medicineId, updatedMed);
     }
+  }
+
+  for (const b of touchedBatchIds.values()) {
+    writes.push({ store: 'batches', record: b });
+    writes.push({ store: 'syncQueue', record: makeSyncQueueRecord('batches', b.id, b) });
+  }
+  for (const m of medCache.values()) {
+    writes.push({ store: 'medicines', record: m });
+    writes.push({ store: 'syncQueue', record: makeSyncQueueRecord('medicines', m.id, m) });
   }
 
   const purchase: Purchase = {

@@ -265,16 +265,43 @@ export async function renderBillsView(container: HTMLElement, ctx: AppContext): 
       return;
     }
 
+    const activeFiltered = filtered.filter((i) => i.status !== 'cancelled');
     const totalSum = roundMoney(
-      filtered
-        .filter((i) => i.status !== 'cancelled')
-        .reduce((s, i) => s + (i.invoiceType === 'CREDIT_NOTE' ? -i.grandTotal : i.grandTotal), 0)
+      activeFiltered.reduce((s, i) => s + (i.invoiceType === 'CREDIT_NOTE' ? -i.grandTotal : i.grandTotal), 0)
     );
+    const totalRevExVat = roundMoney(
+      activeFiltered.reduce((s, i) => {
+        const rev = i.grandTotal - i.vatAmount;
+        return s + (i.invoiceType === 'CREDIT_NOTE' ? -rev : rev);
+      }, 0)
+    );
+    const totalCost = roundMoney(
+      activeFiltered.reduce((s, i) => {
+        const cost = i.items.reduce((cs, it) => cs + (it.purchaseCostTotal || 0), 0);
+        return s + (i.invoiceType === 'CREDIT_NOTE' ? -cost : cost);
+      }, 0)
+    );
+    const totalProfit = roundMoney(totalRevExVat - totalCost);
+    const avgMargin = totalRevExVat > 0 ? roundMoney((totalProfit / totalRevExVat) * 100) : 0;
 
     host.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12px;">
-        <strong>${filtered.length} ${lang === 'ne' ? 'बिलहरू' : 'bills found'}</strong>
-        <strong class="tabular-nums" style="color:#be185d;">Net Total: ${cur} ${totalSum.toFixed(2)}</strong>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:12px;">
+        <div class="card-pink" style="padding:8px 10px;">
+          <div style="font-size:10.5px;color:#64748b;font-weight:700;">Bills (${filtered.length}) • Total Sale</div>
+          <div class="tabular-nums" style="font-size:15px;font-weight:900;color:#500724;">${cur} ${totalSum.toFixed(2)}</div>
+        </div>
+        <div class="card" style="padding:8px 10px;background:#f8fafc;">
+          <div style="font-size:10.5px;color:#64748b;font-weight:700;">Total Cost (खरिद लागत)</div>
+          <div class="tabular-nums" style="font-size:15px;font-weight:900;color:#475569;">${cur} ${totalCost.toFixed(2)}</div>
+        </div>
+        <div class="card" style="padding:8px 10px;background:${totalProfit >= 0 ? '#ecfdf5' : '#fef2f2'};border:1px solid ${totalProfit >= 0 ? '#a7f3d0' : '#fecaca'};">
+          <div style="font-size:10.5px;color:${totalProfit >= 0 ? '#065f46' : '#991b1b'};font-weight:700;">Net Profit (कुल नाफा • Ex-VAT)</div>
+          <div class="tabular-nums" style="font-size:15px;font-weight:900;color:${totalProfit >= 0 ? '#047857' : '#be123c'};">${totalProfit >= 0 ? '+' : ''}${cur} ${totalProfit.toFixed(2)}</div>
+        </div>
+        <div class="card" style="padding:8px 10px;background:#f0f9ff;border:1px solid #bae6fd;">
+          <div style="font-size:10.5px;color:#075985;font-weight:700;">Avg Profit Margin</div>
+          <div class="tabular-nums" style="font-size:15px;font-weight:900;color:#0369a1;">${avgMargin.toFixed(1)}%</div>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -283,19 +310,24 @@ export async function renderBillsView(container: HTMLElement, ctx: AppContext): 
               <th>Invoice No.</th>
               <th>BS / AD Date</th>
               <th>Customer</th>
-              <th>Cashier</th>
               <th>Total / Paid / Due</th>
+              <th>Cost / Profit</th>
               <th>Status</th>
               <th style="text-align:right;">Actions</th>
             </tr>
           </thead>
           <tbody>
             ${filtered
-              .map(
-                (inv) => `<tr>
+              .map((inv) => {
+                const invRev = roundMoney(inv.grandTotal - inv.vatAmount);
+                const invCost = roundMoney(inv.items.reduce((s, it) => s + (it.purchaseCostTotal || 0), 0));
+                const invProfit = roundMoney(invRev - invCost);
+                const isCN = inv.invoiceType === 'CREDIT_NOTE';
+                const pColor = inv.status === 'cancelled' ? '#94a3b8' : invProfit >= 0 ? '#047857' : '#be123c';
+                return `<tr>
                   <td>
                     <div class="mono" style="font-weight:800;color:#be185d;">${escHtml(inv.invoiceNumber)}</div>
-                    ${inv.originalInvoiceNumber ? `<div style="font-size:10.5px;color:#64748b;">Ref: ${escHtml(inv.originalInvoiceNumber)}</div>` : ''}
+                    <div style="font-size:10.5px;color:#64748b;">${escHtml(inv.createdByName)}${inv.originalInvoiceNumber ? ` • Ref: ${escHtml(inv.originalInvoiceNumber)}` : ''}</div>
                   </td>
                   <td class="tabular-nums">
                     <div><strong>${escHtml(inv.dateBs)} BS</strong></div>
@@ -305,21 +337,28 @@ export async function renderBillsView(container: HTMLElement, ctx: AppContext): 
                     <div style="font-weight:700;">${escHtml(inv.customerName)}</div>
                     <div style="font-size:11px;color:#64748b;">${escHtml(inv.customerPhone || '—')}</div>
                   </td>
-                  <td>${escHtml(inv.createdByName)}</td>
                   <td class="tabular-nums">
                     <div><strong>${cur} ${inv.grandTotal.toFixed(2)}</strong> (${escHtml(inv.paymentMethod.toUpperCase())})</div>
                     <div style="font-size:11px;color:${inv.dueAmount > 0 ? '#be123c' : '#047857'};">Paid: ${inv.paidAmount.toFixed(2)} | Due: ${inv.dueAmount.toFixed(2)}</div>
+                  </td>
+                  <td class="tabular-nums">
+                    <div style="font-size:11px;color:#64748b;">Cost: ${cur} ${(isCN ? -invCost : invCost).toFixed(2)}</div>
+                    <div style="font-weight:900;font-size:12px;color:${pColor};">${
+                      inv.status === 'cancelled'
+                        ? '—'
+                        : `${isCN ? '-' : invProfit >= 0 ? '+' : ''}${cur} ${Math.abs(invProfit).toFixed(2)}`
+                    }</div>
                   </td>
                   <td>
                     <span class="badge ${
                       inv.status === 'cancelled'
                         ? 'badge-red'
-                        : inv.invoiceType === 'CREDIT_NOTE'
+                        : isCN
                         ? 'badge-amber'
                         : inv.status === 'edited'
                         ? 'badge-pink'
                         : 'badge-green'
-                    }">${escHtml(inv.invoiceType === 'CREDIT_NOTE' ? 'CREDIT NOTE' : inv.status.toUpperCase())}</span>
+                    }">${escHtml(isCN ? 'CREDIT NOTE' : inv.status.toUpperCase())}</span>
                   </td>
                   <td style="text-align:right;white-space:nowrap;">
                     <button type="button" class="btn btn-soft btn-sm" data-prev="${inv.id}">Preview / Print</button>
@@ -333,8 +372,8 @@ export async function renderBillsView(container: HTMLElement, ctx: AppContext): 
                         : ''
                     }
                   </td>
-                </tr>`
-              )
+                </tr>`;
+              })
               .join('')}
           </tbody>
         </table>

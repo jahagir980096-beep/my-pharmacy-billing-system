@@ -116,6 +116,8 @@ export interface ShopSettings {
   licenseExpiresAt?: string | null;
   licenseDeviceCode?: string;
   licenseKey?: string;
+  priceCodeCipher?: string; // 10 unique letters mapping digits 1234567890 (default: ABCDEFGHIJ)
+  showPriceCodeOnLabel?: boolean;
   updatedAt: string;
   version: number;
 }
@@ -123,6 +125,7 @@ export interface ShopSettings {
 export interface Medicine {
   id: string;
   name: string;
+  nameNe?: string;
   genericName: string;
   brandName: string;
   companyName: string;
@@ -130,6 +133,8 @@ export interface Medicine {
   medicineType: string;
   strength: string;
   barcode: string;
+  boxBarcode?: string;
+  stripBarcode?: string;
   minStockPieces: number;
   rackNumber: string;
   supplierId: string;
@@ -183,6 +188,7 @@ export interface InvoiceItem {
   medicineId: string;
   batchId: string;
   medicineName: string;
+  medicineNameNe?: string;
   genericName: string;
   batchNumber: string;
   expiryDate: string;
@@ -333,6 +339,7 @@ export interface PurchaseItem {
   lineId: string;
   medicineId: string;
   medicineName: string;
+  medicineNameNe?: string;
   batchNumber: string;
   mfgDate: string;
   expiryDate: string;

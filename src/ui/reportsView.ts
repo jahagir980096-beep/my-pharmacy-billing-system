@@ -263,6 +263,36 @@ export async function renderReportsView(container: HTMLElement, ctx: AppContext)
       summaryText = `Date: ${filterDate} AD | Net Cash in Drawer: ${cur} ${netCashDrawer.toFixed(2)}`;
     }
 
+    let kpiCardsHtml = '';
+    if (selectedReport === 'profit' || selectedReport === 'medicine_sales') {
+      const revIdx = selectedReport === 'profit' ? 3 : 3;
+      const costIdx = selectedReport === 'profit' ? 4 : 2;
+      const profIdx = selectedReport === 'profit' ? 5 : 4;
+      const sumRev = roundMoney(rows.reduce((s, r) => s + Number(r[revIdx] || 0), 0));
+      const sumCost = roundMoney(rows.reduce((s, r) => s + Number(r[costIdx] || 0), 0));
+      const sumProf = roundMoney(rows.reduce((s, r) => s + Number(r[profIdx] || 0), 0));
+      const margin = sumRev > 0 ? roundMoney((sumProf / sumRev) * 100) : 0;
+      kpiCardsHtml = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px;">
+          <div class="card-pink" style="padding:10px 12px;">
+            <div style="font-size:10.5px;color:#64748b;font-weight:700;">Total Sale (Ex-VAT)</div>
+            <div class="tabular-nums" style="font-size:17px;font-weight:900;color:#500724;">${cur} ${sumRev.toFixed(2)}</div>
+          </div>
+          <div class="card" style="padding:10px 12px;background:#f8fafc;">
+            <div style="font-size:10.5px;color:#64748b;font-weight:700;">Total Cost (खरिद लागत)</div>
+            <div class="tabular-nums" style="font-size:17px;font-weight:900;color:#475569;">${cur} ${sumCost.toFixed(2)}</div>
+          </div>
+          <div class="card" style="padding:10px 12px;background:${sumProf >= 0 ? '#ecfdf5' : '#fef2f2'};border:1px solid ${sumProf >= 0 ? '#a7f3d0' : '#fecaca'};">
+            <div style="font-size:10.5px;color:${sumProf >= 0 ? '#065f46' : '#991b1b'};font-weight:700;">Net Profit (कुल नाफा)</div>
+            <div class="tabular-nums" style="font-size:17px;font-weight:900;color:${sumProf >= 0 ? '#047857' : '#be123c'};">${sumProf >= 0 ? '+' : ''}${cur} ${sumProf.toFixed(2)}</div>
+          </div>
+          <div class="card" style="padding:10px 12px;background:#f0f9ff;border:1px solid #bae6fd;">
+            <div style="font-size:10.5px;color:#075985;font-weight:700;">Avg Margin %</div>
+            <div class="tabular-nums" style="font-size:17px;font-weight:900;color:#0369a1;">${margin.toFixed(1)}%</div>
+          </div>
+        </div>`;
+    }
+
     container.innerHTML = `
       <div class="grid" style="gap:12px;">
         <div class="card" style="padding:12px 14px;">
@@ -292,6 +322,7 @@ export async function renderReportsView(container: HTMLElement, ctx: AppContext)
               Generated: ${escHtml(today.bs)} BS (${escHtml(today.ad)} AD)
             </div>
           </div>
+          ${kpiCardsHtml}
 
           <div class="table-wrap">
             <table class="data-table">

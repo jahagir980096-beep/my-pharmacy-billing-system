@@ -1,11 +1,12 @@
 import { computeInvoiceTotals, createInvoiceTransaction, db } from '../db/database';
 import { t } from '../i18n/translations';
+import { deriveDistinctUnitBarcodes } from '../services/barcodePrinter';
 import { openBarcodeScannerModal } from '../services/barcodeScanner';
 import { escHtml } from '../services/receiptRenderer';
 import type { Customer, InvoiceItem, Medicine, MedicineBatch, PaymentMethod, SaleUnitMode } from '../types';
 import { daysUntilDate, formatAdDate } from '../utils/bsCalendar';
 import { generateId } from '../utils/crypto';
-import { attachNepaliInput } from '../utils/nepaliTransliterate';
+import { attachNepaliInput, romanizedToNepali } from '../utils/nepaliTransliterate';
 import { calculateSaleUnits, decomposeStockPieces, roundMoney } from '../utils/unitConversion';
 import { openCalculatorModal, openInvoicePreviewModal, openModal, showToast, type AppContext } from './helpers';
 
@@ -101,7 +102,7 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
   const getTotals = () =>
     computeInvoiceTotals(cart, billDiscPct, billDiscAmt, settings.vatRegistered, settings.defaultVatRate);
 
-  const openUnitPickerModal = (med: Medicine) => {
+  const openUnitPickerModal = (med: Medicine, presetMode?: SaleUnitMode) => {
     const today = formatAdDate();
     const medBatches = batches
       .filter((b) => b.medicineId === med.id)
@@ -113,13 +114,30 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
       return;
     }
 
-    let mode: SaleUnitMode = med.hasStrip ? 'strip' : 'piece';
+    let mode: SaleUnitMode =
+      presetMode === 'box' && med.hasBox
+        ? 'box'
+        : presetMode === 'strip' && med.hasStrip
+        ? 'strip'
+        : presetMode === 'piece'
+        ? 'piece'
+        : med.hasStrip
+        ? 'strip'
+        : 'piece';
 
+    const medNeTitle = (med.nameNe || '').trim() || romanizedToNepali(med.name);
+    const scanBanner =
+      presetMode === 'box'
+        ? `<div style="padding:7px 10px;border-radius:8px;background:#0f172a;color:#fff;font-size:12px;font-weight:800;">■ BOX बारकोड स्कैन — 1 Box (${med.hasStrip ? `${med.stripsPerBox} पत्ता / ` : ''}${med.piecesPerBox} ${escHtml(med.baseUnitName)}s) • Rs. ${med.boxPrice}</div>`
+        : presetMode === 'strip'
+        ? `<div style="padding:7px 10px;border-radius:8px;background:#fffbeb;color:#92400e;border:1.5px solid #f59e0b;font-size:12px;font-weight:800;">□ STRIP (पत्ता) बारकोड स्कैन — 1 पत्ता (${med.piecesPerStrip} ${escHtml(med.baseUnitName)}s) • Rs. ${med.stripPrice}</div>`
+        : '';
     openModal({
-      title: `${med.name} ${med.strength ? `(${med.strength})` : ''}`,
+      title: `${med.name}${medNeTitle && medNeTitle !== med.name ? ` / ${medNeTitle}` : ''} ${med.strength ? `(${med.strength})` : ''}`,
       size: 'sm',
       bodyHtml: `
         <div class="grid" style="gap:12px;">
+          ${scanBanner}
           <div style="font-size:11.5px;color:#64748b;">
             ${med.hasBox ? `1 Box = ${med.piecesPerBox} ${escHtml(med.baseUnitName)}s` : ''}
             ${med.hasStrip ? ` • 1 Strip = ${med.piecesPerStrip} ${escHtml(med.baseUnitName)}s` : ''}
@@ -144,9 +162,9 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
             <button type="button" class="tab-btn" data-um="mixed">${escHtml(t(lang, 'mixed'))}</button>
           </div>
           <div class="grid grid-3" id="up-qty-row">
-            <div class="field" id="up-wb"><label>Box Qty</label><input id="up-qb" type="number" min="0" class="input" value="0" /></div>
-            <div class="field" id="up-ws"><label>Strip Qty</label><input id="up-qs" type="number" min="0" class="input" value="${med.hasStrip ? 1 : 0}" /></div>
-            <div class="field" id="up-wp"><label>${escHtml(med.baseUnitName)} Qty</label><input id="up-qp" type="number" min="0" class="input" value="${med.hasStrip ? 0 : 1}" /></div>
+            <div class="field" id="up-wb"><label>Box Qty</label><input id="up-qb" type="number" min="0" class="input" value="${mode === 'box' ? 1 : 0}" /></div>
+            <div class="field" id="up-ws"><label>Strip Qty</label><input id="up-qs" type="number" min="0" class="input" value="${mode === 'strip' ? 1 : 0}" /></div>
+            <div class="field" id="up-wp"><label>${escHtml(med.baseUnitName)} Qty</label><input id="up-qp" type="number" min="0" class="input" value="${mode === 'piece' ? 1 : 0}" /></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div class="field" style="width:120px;"><label>Item Disc %</label><input id="up-disc" type="number" min="0" max="100" step="0.5" class="input" value="0" /></div>
@@ -229,6 +247,7 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
             medicineId: med.id,
             batchId: batch.id,
             medicineName: med.name,
+            medicineNameNe: (med.nameNe || '').trim() || romanizedToNepali(med.name),
             genericName: med.genericName,
             batchNumber: batch.batchNumber,
             expiryDate: batch.expiryDate,
@@ -272,12 +291,16 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
     const list = medicines
       .filter((m) => {
         if (!q) return true;
+        const mNe = ((m.nameNe || '').trim() || romanizedToNepali(m.name)).toLowerCase();
         return (
           m.name.toLowerCase().includes(q) ||
+          mNe.includes(q) ||
           m.genericName.toLowerCase().includes(q) ||
           m.brandName.toLowerCase().includes(q) ||
           m.companyName.toLowerCase().includes(q) ||
-          m.barcode.toLowerCase().includes(q)
+          m.barcode.toLowerCase().includes(q) ||
+          (m.stripBarcode || '').toLowerCase().includes(q) ||
+          (m.boxBarcode || '').toLowerCase().includes(q)
         );
       })
       .slice(0, 48);
@@ -297,11 +320,13 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
         const pcs = valid.reduce((s, b) => s + b.totalPieces, 0);
         const blocked = pcs === 0 && expired.length > 0;
         const first = valid[0];
+        const medNameNe = (med.nameNe || '').trim() || romanizedToNepali(med.name);
         return `
         <button type="button" class="med-card ${blocked ? 'expired' : pcs === 0 ? 'out' : ''}" data-pick="${med.id}">
           <div style="display:flex;justify-content:space-between;gap:5px;">
             <div style="min-width:0;">
               <div style="font-weight:800;font-size:13px;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(med.name)}</div>
+              ${medNameNe && medNameNe !== med.name ? `<div style="font-size:11px;font-weight:700;color:#831843;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(medNameNe)}</div>` : ''}
               <div style="font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(med.genericName || med.companyName || '')} ${escHtml(med.strength)}</div>
             </div>
             <div style="display:flex;gap:3px;flex-shrink:0;">
@@ -343,6 +368,10 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
         <div class="card-pink" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:7px;padding:9px 10px;">
           <div style="min-width:0;flex:1;">
             <div style="font-weight:800;font-size:12.5px;color:#0f172a;">${escHtml(it.medicineName)}</div>
+            ${(() => {
+              const ne = (it.medicineNameNe || '').trim() || romanizedToNepali(it.medicineName);
+              return ne && ne !== it.medicineName ? `<div style="font-size:11px;font-weight:700;color:#831843;">${escHtml(ne)}</div>` : '';
+            })()}
             <div style="font-size:11px;color:#64748b;">B:${escHtml(it.batchNumber)} • Exp:${escHtml(it.expiryDate)} • ${it.totalPieces} ${escHtml(it.baseUnitName)}s</div>
             <div style="font-size:11.5px;font-weight:800;color:#be185d;margin-top:2px;">${escHtml(it.unitSummary)} ${it.discountAmount > 0 ? `(Disc -${cur}${it.discountAmount.toFixed(2)})` : ''}</div>
           </div>
@@ -477,13 +506,30 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
     searchQuery = searchEl.value;
     renderCatalog();
   });
+  const matchBarcodeWithUnit = (rawCode: string): { med: Medicine; mode?: SaleUnitMode } | null => {
+    const code = rawCode.trim().toLowerCase();
+    if (!code) return null;
+    for (const m of medicines) {
+      const derived = deriveDistinctUnitBarcodes(m);
+      if (m.boxBarcode && m.boxBarcode.trim().toLowerCase() === code) return { med: m, mode: 'box' };
+      if (m.stripBarcode && m.stripBarcode.trim().toLowerCase() === code) return { med: m, mode: 'strip' };
+      if (m.barcode && m.barcode.trim().toLowerCase() === code) return { med: m, mode: 'piece' };
+      if (m.hasBox && derived.boxBarcode.toLowerCase() === code) return { med: m, mode: 'box' };
+      if (m.hasStrip && derived.stripBarcode.toLowerCase() === code) return { med: m, mode: 'strip' };
+      if (derived.pieceBarcode.toLowerCase() === code) return { med: m, mode: 'piece' };
+      // Legacy -B / -S fallback compatibility
+      if (m.barcode && `${m.barcode.trim().toLowerCase()}-b` === code) return { med: m, mode: 'box' };
+      if (m.barcode && `${m.barcode.trim().toLowerCase()}-s` === code) return { med: m, mode: 'strip' };
+    }
+    return null;
+  };
+
   searchEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && searchEl.value.trim()) {
-      const code = searchEl.value.trim().toLowerCase();
-      const exact = medicines.find((m) => m.barcode && m.barcode.toLowerCase() === code);
-      if (exact) {
+      const hit = matchBarcodeWithUnit(searchEl.value);
+      if (hit) {
         e.preventDefault();
-        openUnitPickerModal(exact);
+        openUnitPickerModal(hit.med, hit.mode);
         searchEl.value = '';
         searchQuery = '';
         renderCatalog();
@@ -499,10 +545,9 @@ export async function renderPosView(container: HTMLElement, ctx: AppContext): Pr
     openBarcodeScannerModal({
       lang,
       onDetected: (rawCode) => {
-        const code = rawCode.trim().toLowerCase();
-        const found = medicines.find((m) => m.barcode && m.barcode.trim().toLowerCase() === code);
-        if (found) {
-          openUnitPickerModal(found);
+        const hit = matchBarcodeWithUnit(rawCode);
+        if (hit) {
+          openUnitPickerModal(hit.med, hit.mode);
         } else {
           // Also populate search field so user can immediately see or search the scanned code
           searchEl.value = rawCode.trim();
